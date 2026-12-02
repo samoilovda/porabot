@@ -383,6 +383,7 @@ async def callback_recovery_snooze_all(
     # to roll back the DB while leaving earlier tasks' jobs already
     # mutated, out of sync with their now-reverted rows).
     new_time = datetime.now(pytz.UTC).replace(tzinfo=None) + timedelta(hours=1)
+    snoozed_cycles = {}
     for task in overdue:
         # A-02/A-03: for ANY recurring task (not just habit-like — see
         # reminders_snooze.py's quick-snooze handler for the same
@@ -395,6 +396,10 @@ async def callback_recovery_snooze_all(
             task.execution_time = new_time
         else:
             task.snoozed_until = new_time  # B-11
+            if _is_habit_like(task):
+                cycle_due_ts = int(to_utc_aware(task.execution_time).timestamp())
+                await reminder_dao.save_snooze_cycle(task, cycle_due_ts)
+                snoozed_cycles[task.id] = cycle_due_ts
         task.completed_for_execution_time = None
         task.last_nag_chat_id = None
         task.last_nag_message_id = None
@@ -411,7 +416,9 @@ async def callback_recovery_snooze_all(
     for task in overdue:
         try:
             if task.is_recurring:
-                scheduler_service.schedule_snooze(task.id, new_time, is_nagging=task.is_nagging)
+                scheduler_service.schedule_snooze(
+                    task.id, new_time, is_nagging=task.is_nagging, cycle_due_ts=snoozed_cycles.get(task.id),
+                )
             else:
                 scheduler_service.schedule_reminder(task.id, new_time, is_nagging=task.is_nagging)
         except Exception as e:

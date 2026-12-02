@@ -55,9 +55,10 @@ async def test_habit_custom_snooze_schedules_job_at_chosen_time_not_stale_db_tim
     reminder_dao = SimpleNamespace(
         get_by_id=AsyncMock(return_value=reminder),
         get_owned=AsyncMock(return_value=reminder),
+        save_snooze_cycle=AsyncMock(),
         session=SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock()),
     )
-    scheduler_service = SimpleNamespace(schedule_reminder=Mock(), schedule_snooze=Mock(), remove_snooze_job=Mock())
+    scheduler_service = SimpleNamespace(schedule_reminder=Mock(), schedule_snooze=Mock(), remove_nagging_job=Mock())
 
     state = _make_state()
     await state.update_data(
@@ -89,3 +90,6 @@ async def test_habit_custom_snooze_schedules_job_at_chosen_time_not_stale_db_tim
     assert scheduled_id == 5
     assert scheduled_run_date.replace(tzinfo=None) == chosen_time
     assert reminder.snoozed_until == chosen_time
+    reminder_dao.save_snooze_cycle.assert_awaited_once_with(
+        reminder, int(old_execution_time.replace(tzinfo=timezone.utc).timestamp()),
+    )

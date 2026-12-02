@@ -75,14 +75,27 @@ def _preview_line(text: str, limit: int = _LINE_PREVIEW_CHARS) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _build_morning_text(shown_tasks, hidden_count: int, user, l10n: dict) -> str:
+def _build_morning_text(shown_tasks, hidden_count: int, user, l10n: dict, *, today: str | None = None) -> str:
     """*shown_tasks* must already be truncated by the caller via _limit_items
     — callers that also render a keyboard from the same list (none currently
     do for the morning brief) need it truncated identically."""
     lines = [l10n.get("brief_morning", "🌅 **Доброе утро! План на сегодня:**\n")]
     for t in shown_tasks:
-        time_str = format_time(t.execution_time, user.timezone, user.show_utc_offset, "%H:%M")
-        lines.append(f"▫️ `{time_str}`: {escape_markdown(_preview_line(t.reminder_text))}")
+        when = t.execution_time
+        label = escape_markdown(_preview_line(t.reminder_text))
+        snoozed_until = getattr(t, "snoozed_until", None)
+        if snoozed_until is not None:
+            series_today = format_time(when, user.timezone, fmt="%Y-%m-%d") == today
+            cycle_open = t.completed_for_execution_time is None or t.completed_for_execution_time < when
+            if series_today and cycle_open:
+                snooze_today = format_time(snoozed_until, user.timezone, fmt="%Y-%m-%d") == today
+                fmt = "%H:%M" if snooze_today else "%d.%m %H:%M"
+                snooze_time = format_time(snoozed_until, user.timezone, user.show_utc_offset, fmt)
+                label += " · " + escape_markdown(l10n["snoozed_until_short"].format(time=snooze_time))
+            else:
+                when = snoozed_until
+        time_str = format_time(when, user.timezone, user.show_utc_offset, "%H:%M")
+        lines.append(f"▫️ `{time_str}`: {label}")
     if hidden_count:
         lines.append(l10n.get("brief_items_more", "…and {count} more").format(count=hidden_count))
     return "\n".join(lines)
@@ -432,14 +445,14 @@ async def process_daily_briefs() -> None:
                             session, user=user, column=User.last_morning_brief_date, today_str=today_str
                         )
                         if claimed:
-                            tasks = await reminder_dao.get_today_pending_tasks(user.id, user.timezone)
+                            tasks = await reminder_dao.get_today_pending_tasks(user.id, user.timezone, include_snoozed=True)
                             # Merged into a single message (was two separate sends)
                             # so there's exactly one brief to pin for the day.
                             fluid_brief_only = [h for h in fluid_habits if (h.fluid_mode or "brief_only") == "brief_only"]
                             text_sections = []
                             if tasks:
                                 shown_tasks, hidden_tasks = _limit_items(tasks)
-                                text_sections.append(_build_morning_text(shown_tasks, hidden_tasks, user, l10n))
+                                text_sections.append(_build_morning_text(shown_tasks, hidden_tasks, user, l10n, today=today_str))
                             if fluid_brief_only:
                                 lines = [l10n.get("fluid_morning_title", "🌊 **Fluid habits for today:**")]
                                 for h in fluid_brief_only:

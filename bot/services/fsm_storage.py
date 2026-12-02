@@ -159,6 +159,7 @@ async def cleanup_stale_fsm_state() -> None:
     process AppContext instead, same as process_daily_briefs and friends.
     """
     from bot.context import get_context
+    from bot.database.dao.reminder import ReminderDAO
 
     try:
         ctx = get_context()
@@ -170,4 +171,5 @@ async def cleanup_stale_fsm_state() -> None:
     async with ctx.session_pool() as session:
         await session.execute(delete(FsmState).where(FsmState.updated_at < cutoff))
         await session.execute(delete(UiContext).where(UiContext.expires_at <= _utcnow_naive()))
+        await ReminderDAO(session).cleanup_closed_snooze_contexts()
         await session.commit()

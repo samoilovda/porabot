@@ -290,6 +290,7 @@ PT: dict[str, Any] = {
     'done_skip_next_done': '⏭ Próxima ocorrência pulada. Nova hora: {time}',
     'done_skip_next_failed': '❌ Não consegui pular a próxima ocorrência desta tarefa.',
     'done_undo_done': '↩ A ação de feito foi desfeita. A tarefa voltou a ficar ativa.',
+    'done_undo_history': '↩ A marcação de conclusão foi desfeita.',
     'task_settings_title': '⚙️ Configurações de: {text}',
     'nagging_limit_prompt': 'Quantas mensagens de insistência devo enviar para esta tarefa? Envie um número de {min} a {max}. Atual: {count}.',
     'nagging_limit_invalid': '❌ Envie um número de {min} a {max}.',

@@ -29,6 +29,7 @@ from bot.handlers.reminders import (
     _soft_delete_reminder,
     active_auto_delete_tasks,
 )
+from bot.handlers.reminders_shared import is_historical_habit_cycle, pending_snooze_matches
 from bot.keyboards.inline import get_undo_delete_keyboard
 from bot.services.habit_pause import apply_pause, is_paused, valid_pause_date
 from bot.services.parser import InputParser
@@ -756,12 +757,13 @@ async def cb_not_today(
         return
 
     cycle_due_at_utc_naive = None
+    cycle_due_ts = None
     if len(parts) >= 2:
         try:
             cycle_due_ts = int(parts[1])
             cycle_due_at_utc_naive = datetime.fromtimestamp(cycle_due_ts, tz=timezone.utc).replace(tzinfo=None)
-        except ValueError:
-            cycle_due_at_utc_naive = None
+        except (ValueError, OverflowError, OSError):
+            cycle_due_ts = None
 
     reminder = await reminder_dao.get_owned(reminder_id, user.id)
     kind = reminder.kind if reminder else ReminderKind.TASK
@@ -778,7 +780,7 @@ async def cb_not_today(
             tz = pytz.UTC
         record_kwargs["local_date"] = datetime.now(tz).date().isoformat()
     else:
-        record_kwargs["due_at_utc_naive"] = cycle_due_at_utc_naive or reminder.habit_active_due_at
+        record_kwargs["due_at_utc_naive"] = cycle_due_at_utc_naive or reminder.habit_active_due_at or reminder.execution_time
 
     recorded = await habit_event_dao.record(
         reminder=reminder,
@@ -791,12 +793,25 @@ async def cb_not_today(
         await callback.answer(l10n.get("already_done", "Already done ✅"))
         return
 
-    if is_fluid:
-        reminder.fluid_streak_current = 0
+    historical = is_historical_habit_cycle(reminder, cycle_due_ts)
+    close_snooze = await pending_snooze_matches(reminder, cycle_due_ts, reminder_dao, scheduler_service)
+    if historical:
+        if close_snooze:
+            reminder.snoozed_until = None
     else:
-        reminder.habit_streak_current = 0
-    await reminder_dao.mark_habit_not_today(reminder.id)
-    scheduler_service.remove_nagging_job(reminder.id)
+        if is_fluid:
+            reminder.fluid_streak_current = 0
+        else:
+            reminder.habit_streak_current = 0
+        await reminder_dao.mark_habit_not_today(
+            reminder.id, due_at=cycle_due_at_utc_naive,
+            preserve_snooze=getattr(reminder, "snoozed_until", None) is not None and not close_snooze,
+        )
+    if close_snooze:
+        await reminder_dao.session.commit()
+        scheduler_service.remove_snooze_job(reminder.id, cycle_due_ts=cycle_due_ts)
+    if not historical:
+        scheduler_service.remove_nagging_job(reminder.id)
 
     try:
         saved_text = f"{escape_markdown(callback.message.text)}\n\n{l10n['habit_not_today_saved']}"

@@ -424,6 +424,7 @@ def get_task_done_keyboard(
     show_not_today: bool = False,
     show_not_done: bool = False,
     is_recurring: bool = False,
+    snooze_origin: bool = False,
 ) -> InlineKeyboardMarkup:
     """
     Keyboard for marking a task as done or snoozing.
@@ -448,6 +449,8 @@ def get_task_done_keyboard(
     done_callback = f"done_task_{reminder_id}"
     if cycle_due_ts is not None:
         done_callback = f"{done_callback}_{int(cycle_due_ts)}"
+        if snooze_origin:
+            done_callback += "_snz"
     builder.row(
         InlineKeyboardButton(
             text=l10n["btn_done"],
@@ -489,27 +492,29 @@ def get_task_done_keyboard(
             )
         )
 
+    snooze = f"snooze_act_{reminder_id}"
+    cycle = f"_{cycle_due_ts}" if is_recurring and cycle_due_ts is not None else ""
     # Row 3: Short intervals (15m, 30m, 1h, 2h)
     builder.row(
-        InlineKeyboardButton(text=l10n["snooze_15m"], callback_data=f"snooze_act_{reminder_id}_15m"),
-        InlineKeyboardButton(text=l10n["snooze_30m"], callback_data=f"snooze_act_{reminder_id}_30m"),
-        InlineKeyboardButton(text=l10n["snooze_1h"], callback_data=f"snooze_act_{reminder_id}_1h"),
-        InlineKeyboardButton(text=l10n["snooze_2h"], callback_data=f"snooze_act_{reminder_id}_2h"),
+        InlineKeyboardButton(text=l10n["snooze_15m"], callback_data=f"{snooze}_15m{cycle}"),
+        InlineKeyboardButton(text=l10n["snooze_30m"], callback_data=f"{snooze}_30m{cycle}"),
+        InlineKeyboardButton(text=l10n["snooze_1h"], callback_data=f"{snooze}_1h{cycle}"),
+        InlineKeyboardButton(text=l10n["snooze_2h"], callback_data=f"{snooze}_2h{cycle}"),
     )
 
     # Row 3: Time of day (emoji-only style) - optional
     if show_time_of_day_options:
         builder.row(
-            InlineKeyboardButton(text="🌅", callback_data=f"snooze_act_{reminder_id}_morning"),
-            InlineKeyboardButton(text="🏙️", callback_data=f"snooze_act_{reminder_id}_day"),
-            InlineKeyboardButton(text="🌇", callback_data=f"snooze_act_{reminder_id}_evening"),
-            InlineKeyboardButton(text="🌃", callback_data=f"snooze_act_{reminder_id}_night"),
+            InlineKeyboardButton(text="🌅", callback_data=f"{snooze}_morning{cycle}"),
+            InlineKeyboardButton(text="🏙️", callback_data=f"{snooze}_day{cycle}"),
+            InlineKeyboardButton(text="🌇", callback_data=f"{snooze}_evening{cycle}"),
+            InlineKeyboardButton(text="🌃", callback_data=f"{snooze}_night{cycle}"),
         )
 
     # Row 4: Long intervals and custom
     builder.row(
-        InlineKeyboardButton(text=l10n["snooze_1d"], callback_data=f"snooze_act_{reminder_id}_1d"),
-        InlineKeyboardButton(text=l10n["snooze_custom"], callback_data=f"snooze_act_{reminder_id}_custom"),
+        InlineKeyboardButton(text=l10n["snooze_1d"], callback_data=f"{snooze}_1d{cycle}"),
+        InlineKeyboardButton(text=l10n["snooze_custom"], callback_data=f"{snooze}_custom{cycle}"),
     )
 
     return builder.as_markup()
@@ -562,6 +567,7 @@ def get_done_followup_keyboard(
     *,
     is_recurring: bool = False,
     cycle_due_ts: Optional[int] = None,
+    historical: bool = False,
 ) -> InlineKeyboardMarkup:
     """Keyboard shown after marking a task as done.
 
@@ -576,11 +582,15 @@ def get_done_followup_keyboard(
     undo_callback = f"done_undo_{reminder_id}"
     if cycle_due_ts is not None:
         undo_callback = f"{undo_callback}_{int(cycle_due_ts)}"
-    builder.row(
-        InlineKeyboardButton(text=l10n.get("btn_done_add_note", "📝 Add note"), callback_data=f"done_note_{reminder_id}"),
-        InlineKeyboardButton(text=l10n.get("btn_done_undo", "↩ Undo"), callback_data=undo_callback),
-    )
-    if is_recurring:
+    undo = InlineKeyboardButton(text=l10n.get("btn_done_undo", "↩ Undo"), callback_data=undo_callback)
+    if historical:
+        builder.row(undo)
+    else:
+        builder.row(
+            InlineKeyboardButton(text=l10n.get("btn_done_add_note", "📝 Add note"), callback_data=f"done_note_{reminder_id}"),
+            undo,
+        )
+    if is_recurring and not historical:
         builder.row(
             InlineKeyboardButton(
                 text=l10n.get("btn_done_skip_next", "⏭ Skip next"),

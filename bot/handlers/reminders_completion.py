@@ -22,6 +22,8 @@ from bot.database.models import is_habit_like as _is_habit_like
 from bot.handlers.reminders_shared import (
     _parse_id_suffix,
     _pick_done_reply,
+    is_historical_habit_cycle,
+    pending_snooze_matches,
 )
 from bot.keyboards.inline import get_done_followup_keyboard
 from bot.services.scheduler import SchedulerService
@@ -238,23 +240,26 @@ async def callback_task_done(
         return
 
     cycle_due_at_utc_naive = None
+    cycle_due_ts = None
     if len(parts) >= 2:
         try:
             cycle_due_ts = int(parts[1])
             cycle_due_at_utc_naive = datetime.fromtimestamp(cycle_due_ts, tz=timezone.utc).replace(tzinfo=None)
-        except ValueError:
-            cycle_due_at_utc_naive = None
+        except (ValueError, OverflowError, OSError):
+            cycle_due_ts = None
 
     reminder = await reminder_dao.get_owned(reminder_id, user.id)
+    historical = reminder is not None and is_historical_habit_cycle(reminder, cycle_due_ts)
 
     # Idempotency: ignore rapid double-taps
-    if (
-        not reminder
-        or reminder.status == "completed"
-        or (
-            reminder.is_recurring
-            and reminder.completed_for_execution_time is not None
-            and reminder.completed_for_execution_time >= reminder.execution_time
+    if not reminder or (
+        not historical and (
+            reminder.status == "completed"
+            or (
+                reminder.is_recurring
+                and reminder.completed_for_execution_time is not None
+                and reminder.completed_for_execution_time >= reminder.execution_time
+            )
         )
     ):
         await callback.answer(l10n.get("already_done", "Already done ✅"))
@@ -289,28 +294,41 @@ async def callback_task_done(
     if _is_habit_like(reminder):
         due_at = cycle_due_at_utc_naive or reminder.habit_active_due_at
         if due_at is not None:
-            now_utc_naive = datetime.now(timezone.utc).replace(tzinfo=None)
-            streak_result = await reminder_dao.apply_habit_streak_completion(
-                reminder.id,
-                due_at_utc_naive=due_at,
-                completed_at_utc_naive=now_utc_naive,
-            )
-            if streak_result.get("already_counted"):
-                await callback.answer(l10n.get("already_done", "Already done ✅"))
-                return
-            await habit_event_dao.record(
+            recorded = await habit_event_dao.record(
                 reminder=reminder,
                 user_tz=user.timezone,
                 outcome="done",
                 source="button",
                 due_at_utc_naive=due_at,
+                replace_automatic_miss=cycle_due_ts is not None and parts[2:] == ["snz"],
             )
+            if not recorded:
+                await callback.answer(l10n.get("already_done", "Already done ✅"))
+                return
+            if not historical:
+                await reminder_dao.apply_habit_streak_completion(
+                    reminder.id,
+                    due_at_utc_naive=due_at,
+                    completed_at_utc_naive=datetime.now(timezone.utc).replace(tzinfo=None),
+                )
             credited_due_at_utc_naive = due_at
 
-    await reminder_dao.mark_done(reminder_id)
-    if not reminder.is_recurring:
-        scheduler_service.remove_reminder_job(reminder_id)
-    scheduler_service.remove_nagging_job(reminder_id)
+    had_snooze = getattr(reminder, "snoozed_until", None) is not None
+    close_snooze = await pending_snooze_matches(reminder, cycle_due_ts, reminder_dao, scheduler_service)
+    if historical:
+        if close_snooze:
+            reminder.snoozed_until = None
+    else:
+        await reminder_dao.mark_done(
+            reminder_id, due_at=cycle_due_at_utc_naive, preserve_snooze=had_snooze and not close_snooze,
+        )
+    if close_snooze:
+        await reminder_dao.session.commit()
+        scheduler_service.remove_snooze_job(reminder_id, cycle_due_ts=cycle_due_ts)
+    if not historical:
+        if not reminder.is_recurring:
+            scheduler_service.remove_reminder_job(reminder_id)
+        scheduler_service.remove_nagging_job(reminder_id)
 
     try:
         done_text = f"{escape_markdown_v2(callback.message.text)}\n\n{_pick_done_reply(l10n)}"
@@ -320,6 +338,7 @@ async def callback_task_done(
                 reminder_id=reminder.id,
                 l10n=l10n,
                 is_recurring=bool(reminder.is_recurring),
+                historical=historical,
                 cycle_due_ts=(
                     int(credited_due_at_utc_naive.replace(tzinfo=timezone.utc).timestamp())
                     if credited_due_at_utc_naive is not None
@@ -524,16 +543,18 @@ async def callback_done_undo(
     # use. Falls back to habit_active_due_at for a followup keyboard sent
     # before this fix (no suffix), same as before.
     cycle_due_at_utc_naive = None
+    cycle_due_ts = None
     if len(parts) >= 2:
         try:
             cycle_due_ts = int(parts[1])
             cycle_due_at_utc_naive = datetime.fromtimestamp(cycle_due_ts, tz=timezone.utc).replace(tzinfo=None)
-        except ValueError:
-            cycle_due_at_utc_naive = None
+        except (ValueError, OverflowError, OSError):
+            cycle_due_ts = None
 
     reminder = await reminder_dao.get_owned(reminder_id, user.id)
     if not reminder:
         return await callback.answer(l10n["item_not_found"], show_alert=True)
+    historical = is_historical_habit_cycle(reminder, cycle_due_ts)
 
     # Undo must remove the recorded "done" event, or habit reports will keep
     # showing a completion the user just took back.
@@ -541,26 +562,25 @@ async def callback_done_undo(
         due_at = cycle_due_at_utc_naive or reminder.habit_active_due_at or reminder.execution_time
         if due_at is not None:
             await habit_event_dao.delete_for_cycle(reminder.id, cycle_key_for_fixed(due_at))
-            await reminder_dao.revert_habit_streak_completion(reminder.id, due_at_utc_naive=due_at)
+            if not historical:
+                await reminder_dao.revert_habit_streak_completion(reminder.id, due_at_utc_naive=due_at)
 
-    reminder.status = "pending"
-    reminder.completed_at = None
-    reminder.completed_for_execution_time = None
-    reminder.last_completion_note = None
-    reminder.last_nag_chat_id = None
-    reminder.last_nag_message_id = None
+    if not historical:
+        reminder.status = "pending"
+        reminder.completed_at = None
+        reminder.completed_for_execution_time = None
+        reminder.last_completion_note = None
+        reminder.last_nag_chat_id = None
+        reminder.last_nag_message_id = None
 
-    now_utc = datetime.now(pytz.UTC).replace(tzinfo=None)
-    execution_time_cmp = reminder.execution_time
-    if execution_time_cmp.tzinfo is not None:
-        execution_time_cmp = execution_time_cmp.astimezone(pytz.UTC).replace(tzinfo=None)
-    if execution_time_cmp <= now_utc:
-        reminder.execution_time = now_utc + timedelta(minutes=15)
-    try:
-        scheduler_service.schedule_reminder(reminder.id, reminder.execution_time, is_nagging=reminder.is_nagging)
-    except Exception:
-        await reminder_dao.session.rollback()
-        return await callback.answer(l10n.get("schedule_error", "❌ Failed to schedule reminder. Please try again."), show_alert=True)
+        now_utc = datetime.now(pytz.UTC).replace(tzinfo=None)
+        if to_utc_aware(reminder.execution_time) <= to_utc_aware(now_utc):
+            reminder.execution_time = now_utc + timedelta(minutes=15)
+        try:
+            scheduler_service.schedule_reminder(reminder.id, reminder.execution_time, is_nagging=reminder.is_nagging)
+        except Exception:
+            await reminder_dao.session.rollback()
+            return await callback.answer(l10n.get("schedule_error", "❌ Failed to schedule reminder. Please try again."), show_alert=True)
 
     # 1.3/2.2: commit BEFORE replying "undone" — see _save_and_show_edit's
     # comment for why an implicit commit failing after the job was already
@@ -570,27 +590,31 @@ async def callback_done_undo(
     except Exception as e:
         logger.error("Failed to commit undo for reminder %s: %s", reminder.id, e, exc_info=True)
         await reminder_dao.session.rollback()
-        try:
-            await reminder_dao.session.refresh(reminder)
-            scheduler_service.schedule_reminder(
-                reminder.id, to_utc_aware(reminder.execution_time), is_nagging=reminder.is_nagging
-            )
-        except Exception as restore_e:
-            logger.error(
-                "Failed to restore prior job for reminder %s after commit failure: %s",
-                reminder.id, restore_e, exc_info=True,
-            )
-            scheduler_service.remove_reminder_job(reminder.id)
+        if not historical:
+            try:
+                await reminder_dao.session.refresh(reminder)
+                scheduler_service.schedule_reminder(
+                    reminder.id, to_utc_aware(reminder.execution_time), is_nagging=reminder.is_nagging
+                )
+            except Exception as restore_e:
+                logger.error(
+                    "Failed to restore prior job for reminder %s after commit failure: %s",
+                    reminder.id, restore_e, exc_info=True,
+                )
+                scheduler_service.remove_reminder_job(reminder.id)
         return await callback.answer(l10n.get("schedule_error", "❌ Failed to schedule reminder. Please try again."), show_alert=True)
 
+    undo_text = l10n["done_undo_history"] if historical else l10n.get(
+        "done_undo_done", "↩ Done action was undone. Task is active again.",
+    )
     if from_list:
-        await callback.answer(l10n.get("done_undo_done", "↩ Done action was undone. Task is active again."))
+        await callback.answer(undo_text)
         return
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
     except TelegramBadRequest:
         pass
-    await callback.message.answer(l10n.get("done_undo_done", "↩ Done action was undone. Task is active again."))
+    await callback.message.answer(undo_text)
     await callback.answer()
 
 

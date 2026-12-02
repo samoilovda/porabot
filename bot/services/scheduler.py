@@ -9,6 +9,7 @@ is a known APScheduler tradeoff.
 
 import asyncio
 import logging
+from bisect import bisect_right
 from datetime import datetime, timedelta, timezone
 from datetime import time as dt_time
 from typing import Optional
@@ -16,6 +17,7 @@ from typing import Optional
 import pytz
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from apscheduler.job import Job
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
@@ -23,6 +25,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from bot.context import AppContext, set_context
 from bot.context import get_context as _get_context
+from bot.database.dao.reminder import ReminderDAO
 from bot.database.dao.user import UserDAO
 from bot.database.models import Reminder, User, is_habit_like
 from bot.keyboards.inline import get_task_done_keyboard
@@ -117,7 +120,8 @@ def _parse_job_id(job_id: str) -> Optional[tuple[str, int]]:
 
 
 async def execute_reminder_job(
-    reminder_id: int, is_nagging_execution: bool = False, is_snooze_execution: bool = False
+    reminder_id: int, is_nagging_execution: bool = False, is_snooze_execution: bool = False,
+    *, cycle_due_ts: Optional[int] = None, snooze_origin: bool = False,
 ) -> None:
     """Called by APScheduler at the scheduled time to fire a reminder."""
     try:
@@ -130,9 +134,12 @@ async def execute_reminder_job(
         _in_flight_jobs.add(current_task)
     _in_flight_reminder_ids[reminder_id] = _in_flight_reminder_ids.get(reminder_id, 0) + 1
     job_id = _job_id(reminder_id, is_nagging_execution, is_snooze_execution)
+    cycle = {"cycle_due_ts": cycle_due_ts} if cycle_due_ts is not None else {}
+    if snooze_origin:
+        cycle["snooze_origin"] = True
     try:
-        extra = {"is_snooze_execution": True} if is_snooze_execution else {}
-        await ctx.scheduler._execute_reminder(reminder_id, is_nagging_execution=is_nagging_execution, **extra)
+        snooze = {"is_snooze_execution": True} if is_snooze_execution else {}
+        await ctx.scheduler._execute_reminder(reminder_id, is_nagging_execution=is_nagging_execution, **snooze, **cycle)
         # Ran without crashing — a PREVIOUS crash-retry streak on this
         # exact job id (if any) is over; don't let it count against a
         # future, unrelated crash.
@@ -156,7 +163,7 @@ async def execute_reminder_job(
             reminder_id,
             is_nagging_execution,
         )
-        ctx.scheduler.schedule_execution_retry(reminder_id, is_nagging_execution, is_snooze_execution)
+        ctx.scheduler.schedule_execution_retry(reminder_id, is_nagging_execution, is_snooze_execution, **cycle)
     finally:
         if current_task is not None:
             _in_flight_jobs.discard(current_task)
@@ -357,7 +364,10 @@ class SchedulerService:
                     if snooze_at <= now_utc:
                         snooze_at = now_utc + timedelta(minutes=1, seconds=catchup_stagger_seconds)
                         catchup_stagger_seconds += 2
-                    self.schedule_snooze(reminder.id, snooze_at, is_nagging=reminder.is_nagging)
+                    cycle_due_ts = await ReminderDAO(session).get_snooze_cycle(reminder) if is_habit_like(reminder) else None
+                    self.schedule_snooze(
+                        reminder.id, snooze_at, is_nagging=reminder.is_nagging, cycle_due_ts=cycle_due_ts,
+                    )
                     restored += 1
                 if str(reminder.id) in existing_job_ids:
                     continue
@@ -512,23 +522,58 @@ class SchedulerService:
             except JobLookupError:
                 logger.debug("Job %s not found (already removed).", job_id)
 
-    def schedule_snooze(self, reminder_id: int, run_date: datetime, *, is_nagging: bool = False) -> None:
+    def schedule_snooze(
+        self, reminder_id: int, run_date: datetime, *, is_nagging: bool = False, cycle_due_ts: Optional[int] = None
+    ) -> None:
         """B-11: fire a snoozed occurrence of a RECURRING reminder at
         *run_date* on its own "snz_<id>" job, leaving the series' main job
         (the next regular occurrence) alone. Callers set
-        Reminder.snoozed_until in the same transaction."""
+        Reminder.snoozed_until in the same transaction. The persistent job
+        carries the original cycle for a fixed habit."""
         run_date_utc = to_utc_aware(run_date)
+        self._schedule_execution(reminder_id, run_date_utc, False, True, cycle_due_ts=cycle_due_ts)
+        logger.info("Snoozed occurrence of reminder %s to %s (nagging=%s).", reminder_id, run_date_utc, is_nagging)
+
+    def _schedule_execution(
+        self, reminder_id: int, run_date: datetime, is_nagging_execution: bool, is_snooze_execution: bool,
+        *, cycle_due_ts: Optional[int] = None, snooze_origin: bool = False,
+    ) -> None:
+        # A snooze retains its original cycle even after a long shutdown.
+        options = {"misfire_grace_time": None} if is_snooze_execution and cycle_due_ts is not None else {}
+        kwargs = {"cycle_due_ts": cycle_due_ts} if cycle_due_ts is not None else {}
+        if snooze_origin:
+            kwargs["snooze_origin"] = True
         self.scheduler.add_job(
             execute_reminder_job,
             "date",
-            run_date=run_date_utc,
-            args=[reminder_id, False, True],
-            id=_job_id(reminder_id, is_snooze_execution=True),
+            run_date=run_date,
+            args=[reminder_id, is_nagging_execution, is_snooze_execution],
+            kwargs=kwargs,
+            id=_job_id(reminder_id, is_nagging_execution, is_snooze_execution),
             replace_existing=True,
+            **options,
         )
-        logger.info("Snoozed occurrence of reminder %s to %s (nagging=%s).", reminder_id, run_date_utc, is_nagging)
 
-    def remove_snooze_job(self, reminder_id: int) -> None:
+    def get_snooze_job(self, reminder_id: int) -> Optional[Job]:
+        return self.scheduler.get_job(f"snz_{reminder_id}")
+
+    def restore_snooze_job(self, reminder_id: int, previous: Optional[Job]) -> None:
+        self.remove_snooze_job(reminder_id)
+        if previous is not None:
+            self.scheduler.add_job(
+                previous.func, previous.trigger, args=previous.args, kwargs=previous.kwargs,
+                id=previous.id, replace_existing=True,
+                misfire_grace_time=getattr(previous, "misfire_grace_time", None),
+            )
+
+    def get_snooze_cycle_due_ts(self, reminder_id: int) -> Optional[int]:
+        """Read the cycle stored with a pending snooze, if the job carries one."""
+        job = self.get_snooze_job(reminder_id)
+        return job.kwargs.get("cycle_due_ts") if job else None
+
+    def remove_snooze_job(self, reminder_id: int, *, cycle_due_ts: Optional[int] = None) -> None:
+        if cycle_due_ts is not None and self.get_snooze_cycle_due_ts(reminder_id) not in (None, cycle_due_ts):
+            return
         try:
             self.scheduler.remove_job(f"snz_{reminder_id}")
         except JobLookupError:
@@ -549,6 +594,8 @@ class SchedulerService:
         *,
         min_delay_seconds: Optional[int] = None,
         is_snooze_execution: bool = False,
+        cycle_due_ts: Optional[int] = None,
+        snooze_origin: bool = False,
     ) -> None:
         """Schedule a retry for a send that failed with a retryable/permanent error.
 
@@ -579,21 +626,17 @@ class SchedulerService:
         if min_delay_seconds is not None:
             delay = max(delay, timedelta(seconds=min_delay_seconds + 1))
         run_date = datetime.now(timezone.utc) + delay
-        job_id = _job_id(reminder_id, is_nagging_execution, is_snooze_execution)
-        self.scheduler.add_job(
-            execute_reminder_job,
-            "date",
-            run_date=run_date,
-            args=[reminder_id, is_nagging_execution, is_snooze_execution],
-            id=job_id,
-            replace_existing=True,
+        self._schedule_execution(
+            reminder_id, run_date, is_nagging_execution, is_snooze_execution, cycle_due_ts=cycle_due_ts,
+            snooze_origin=snooze_origin,
         )
         logger.info(
             "Reminder %s: send failed (attempt %s), retrying at %s.", reminder_id, attempt_number, run_date
         )
 
     def schedule_execution_retry(
-        self, reminder_id: int, is_nagging_execution: bool, is_snooze_execution: bool = False
+        self, reminder_id: int, is_nagging_execution: bool, is_snooze_execution: bool = False,
+        *, cycle_due_ts: Optional[int] = None, snooze_origin: bool = False,
     ) -> None:
         """1.2: retry a job whose _execute_reminder call raised an
         unexpected exception (DB error, code bug, ...) — NOT a Telegram
@@ -624,13 +667,9 @@ class SchedulerService:
 
         delay_minutes = backoff[attempt_number - 1]
         run_date = datetime.now(timezone.utc) + timedelta(minutes=delay_minutes)
-        self.scheduler.add_job(
-            execute_reminder_job,
-            "date",
-            run_date=run_date,
-            args=[reminder_id, is_nagging_execution, is_snooze_execution],
-            id=job_id,
-            replace_existing=True,
+        self._schedule_execution(
+            reminder_id, run_date, is_nagging_execution, is_snooze_execution, cycle_due_ts=cycle_due_ts,
+            snooze_origin=snooze_origin,
         )
         logger.info(
             "Reminder %s: execution crashed (attempt %s), retrying job %s at %s.",
@@ -708,9 +747,9 @@ class SchedulerService:
         Friday 23:30 resumed Saturday at 07:00 — still quiet under the
         weekend window — so the reminder was deferred a second time.
 
-        Candidates are every window end (weekday and weekend) plus each local
-        midnight (the window choice flips there) for today and the next two
-        days; the first candidate > now at which is_quiet_hours is false wins.
+        Candidates are window ends, local midnights and timezone transitions
+        for today and the next two days. The first candidate > now at which
+        is_quiet_hours is false wins.
 
         3.3: candidates are built as naive local wall-clock times and
         localized once with tz.localize(), not now_local.replace()/timedelta
@@ -725,13 +764,25 @@ class SchedulerService:
             parse_hhmm(getattr(user, "quiet_hours_end", "07:00"), "07:00"),
             parse_hhmm(getattr(user, "quiet_hours_weekend_end", "07:00"), "07:00"),
         }
-        candidates = []
+        candidates = set()
         for offset in range(3):
             day = today + timedelta(days=offset)
-            for t in [dt_time(0, 0), *ends]:
-                naive = datetime(day.year, day.month, day.day, t.hour, t.minute)
-                candidates.append(user_tz.localize(naive).astimezone(timezone.utc))
-        for cand in sorted(set(candidates)):
+            for t in {dt_time(0, 0), *ends}:
+                naive = datetime.combine(day, t)
+                try:
+                    candidates.add(user_tz.localize(naive, is_dst=None).astimezone(timezone.utc))
+                except pytz.AmbiguousTimeError:
+                    for is_dst in (True, False):
+                        candidates.add(user_tz.localize(naive, is_dst=is_dst).astimezone(timezone.utc))
+                except pytz.NonExistentTimeError:
+                    # The jump itself can cross a skipped window boundary.
+                    continue
+        # pytz stores transition instants as sorted naive UTC datetimes.
+        transitions = getattr(user_tz, "_utc_transition_times", ())
+        first = bisect_right(transitions, now_utc.replace(tzinfo=None))
+        last = bisect_right(transitions, max(candidates).replace(tzinfo=None))
+        candidates.update(t.replace(tzinfo=timezone.utc) for t in transitions[first:last])
+        for cand in sorted(candidates):
             if cand > now_utc and not is_quiet_hours(user, cand.astimezone(user_tz), is_habit=is_habit):
                 return cand
         # No moment in the next three days is free of quiet hours (e.g. a
@@ -746,7 +797,8 @@ class SchedulerService:
         return user_tz.localize(fallback).astimezone(timezone.utc)
 
     async def _execute_reminder(
-        self, reminder_id: int, is_nagging_execution: bool = False, is_snooze_execution: bool = False
+        self, reminder_id: int, is_nagging_execution: bool = False, is_snooze_execution: bool = False,
+        *, cycle_due_ts: Optional[int] = None, snooze_origin: bool = False,
     ) -> None:
         """Fetch reminder from DB, send notification, handle recurrence and nagging.
 
@@ -782,16 +834,26 @@ class SchedulerService:
                     # did) delete.
                     logger.info("Reminder %s pending delete — skipping.", reminder_id)
                     return
-                if is_snooze_execution and getattr(reminder, "snoozed_until", None) is None:
+                snooze_at = getattr(reminder, "snoozed_until", None)
+                if is_snooze_execution and snooze_at is None:
                     logger.info("Snooze of reminder %s was cancelled (done/edited) — skipping.", reminder_id)
                     return
                 if is_snooze_execution:
-                    # Coincidence rule: a snooze that lands in the same minute
-                    # as a series occurrence is carried by that occurrence —
-                    # one notification, not two, whichever job runs first.
-                    snooze_at = reminder.snoozed_until
-                    series_marks = [reminder.execution_time, getattr(reminder, "last_fired_at", None)]
-                    if any(m is not None and abs(m - snooze_at) < _SNOOZE_MERGE_WINDOW for m in series_marks):
+                    persisted_cycle = await ReminderDAO(session).get_snooze_cycle(reminder) if is_habit_like(reminder) else None
+                    if persisted_cycle is not None:
+                        if cycle_due_ts is not None and cycle_due_ts != persisted_cycle:
+                            logger.info("Ignoring replaced snooze for reminder %s.", reminder_id)
+                            return
+                        cycle_due_ts = persisted_cycle
+                    series_marks = (
+                        (reminder.execution_time, reminder.execution_time),
+                        (getattr(reminder, "last_fired_at", None), getattr(reminder, "habit_active_due_at", None)),
+                    )
+                    if any(
+                        mark is not None and abs(mark - snooze_at) < _SNOOZE_MERGE_WINDOW
+                        and (cycle_due_ts is None or due is not None and int(to_utc_aware(due).timestamp()) == cycle_due_ts)
+                        for mark, due in series_marks
+                    ):
                         reminder.snoozed_until = None
                         await session.commit()
                         logger.info("Snooze of reminder %s coincides with the series occurrence — merged.", reminder_id)
@@ -815,6 +877,13 @@ class SchedulerService:
                 if is_nagging_execution and not reminder.is_nagging:
                     logger.info("Skipping stale nagging execution for reminder %s (nagging disabled).", reminder_id)
                     return
+                active_due = getattr(reminder, "habit_active_due_at", None)
+                historical = (
+                    is_followup and cycle_due_ts is not None and active_due is not None
+                    and cycle_due_ts < int(to_utc_aware(active_due).timestamp())
+                )
+                if historical and is_nagging_execution:
+                    return
 
                 user_dao = UserDAO(session)
                 user = await user_dao.get_by_id(reminder.user_id)
@@ -830,15 +899,10 @@ class SchedulerService:
                 # added here explicitly.
                 is_habit_for_quiet = is_habit_like(reminder) or bool(reminder.is_fluid_habit)
                 if self._is_quiet_hours_now(user, now_utc, is_habit=is_habit_for_quiet):
-                    job_id = _job_id(reminder_id, is_nagging_execution, is_snooze_execution)
                     resume_utc = self._next_quiet_end_utc(user, now_utc, is_habit=is_habit_for_quiet)
-                    self.scheduler.add_job(
-                        execute_reminder_job,
-                        "date",
-                        run_date=resume_utc,
-                        args=[reminder_id, is_nagging_execution, is_snooze_execution],
-                        id=job_id,
-                        replace_existing=True,
+                    self._schedule_execution(
+                        reminder_id, resume_utc, is_nagging_execution, is_snooze_execution, cycle_due_ts=cycle_due_ts,
+                        snooze_origin=snooze_origin,
                     )
                     logger.info(
                         "Reminder %s deferred due to quiet hours. New run at %s (nagging=%s).",
@@ -865,7 +929,6 @@ class SchedulerService:
                     return
 
                 now_utc_naive = datetime.now(timezone.utc).replace(tzinfo=None)
-                cycle_due_ts = None
                 if is_habit_like(reminder):
                     if not is_followup:
                         prev_due = reminder.habit_active_due_at
@@ -888,10 +951,9 @@ class SchedulerService:
                         # today's, and leave today's cycle permanently unclaimed.
                         if current_due <= now_utc_naive + timedelta(minutes=5):
                             reminder.habit_active_due_at = current_due
-                    active_due = reminder.habit_active_due_at or reminder.execution_time
-                    if active_due.tzinfo is not None:
-                        active_due = active_due.astimezone(timezone.utc).replace(tzinfo=None)
-                    cycle_due_ts = int(active_due.replace(tzinfo=timezone.utc).timestamp())
+                    if cycle_due_ts is None:
+                        active_due = reminder.habit_active_due_at or reminder.execution_time
+                        cycle_due_ts = int(to_utc_aware(active_due).timestamp())
 
                 l10n = get_l10n(user.language)
                 is_habit_or_fluid = is_habit_like(reminder) or reminder.is_fluid_habit
@@ -902,13 +964,16 @@ class SchedulerService:
                     show_not_today=is_habit_or_fluid,
                     show_not_done=not is_habit_or_fluid,
                     is_recurring=bool(reminder.is_recurring),
+                    snooze_origin=is_snooze_execution or snooze_origin,
                 )
-                send_outcome, retry_after_seconds = await self._send_or_replace_nag_message(
-                    reminder=reminder,
-                    l10n=l10n,
-                    keyboard=keyboard,
-                    is_nagging_execution=is_nagging_execution,
-                )
+                if historical:
+                    _, send_outcome, retry_after_seconds = await self._send_telegram_message(
+                        reminder.user_id, reminder.reminder_text, l10n, keyboard,
+                    )
+                else:
+                    send_outcome, retry_after_seconds = await self._send_or_replace_nag_message(
+                        reminder=reminder, l10n=l10n, keyboard=keyboard, is_nagging_execution=is_nagging_execution,
+                    )
                 # Only a confirmed "user blocked the bot" counts toward the
                 # strike limit. A transient network/bad-request error must
                 # NOT reset an existing streak of forbidden strikes — a user
@@ -953,6 +1018,8 @@ class SchedulerService:
                             is_nagging_execution,
                             min_delay_seconds=retry_after_seconds,
                             is_snooze_execution=is_snooze_execution,
+                            cycle_due_ts=cycle_due_ts if is_followup else None,
+                            snooze_origin=snooze_origin,
                         )
                     await session.commit()
                     return
@@ -960,25 +1027,28 @@ class SchedulerService:
                 # Delivered (or the user has blocked the bot, which the
                 # strike mechanism above already accounts for) — this cycle
                 # is handled, reset the retry counter and advance state.
-                reminder.send_retry_count = 0
+                if not historical:
+                    reminder.send_retry_count = 0
                 merged_snooze = False
                 if is_snooze_execution:
                     reminder.snoozed_until = None
                 elif (
                     not is_followup
-                    and getattr(reminder, "snoozed_until", None) is not None
-                    and reminder.snoozed_until <= now_utc_naive + _SNOOZE_MERGE_WINDOW
+                    and snooze_at is not None
+                    and abs(snooze_at - reminder.execution_time) < _SNOOZE_MERGE_WINDOW
                 ):
-                    # This occurrence IS the postponed one too (same minute or
-                    # already due): one notification, no second snz_ run.
-                    reminder.snoozed_until = None
-                    merged_snooze = True
+                    pending_cycle = await ReminderDAO(session).get_snooze_cycle(reminder) if is_habit_like(reminder) else None
+                    if pending_cycle is None:
+                        pending_cycle = self.get_snooze_cycle_due_ts(reminder_id)
+                    if pending_cycle is None or pending_cycle == cycle_due_ts:
+                        reminder.snoozed_until = None
+                        merged_snooze = True
                 if not is_followup:
                     reminder.last_fired_at = now_utc_naive
 
                 if is_nagging_execution:
                     reminder.nagging_sent_count = max(0, int(reminder.nagging_sent_count or 0)) + 1
-                else:
+                elif not historical:
                     # New reminder cycle starts with zero sent nagging follow-ups.
                     reminder.nagging_sent_count = 0
 
@@ -1010,20 +1080,16 @@ class SchedulerService:
                 # Nagging reschedule with per-reminder max repeats.
                 max_nag_repeats = max(0, int(reminder.nagging_max_repeats or 0))
                 sent_nags = max(0, int(reminder.nagging_sent_count or 0))
-                if not gave_up and reminder.is_nagging and reminder.status != "completed" and sent_nags < max_nag_repeats:
+                if not historical and not gave_up and reminder.is_nagging and reminder.status != "completed" and sent_nags < max_nag_repeats:
                     tz = reminder.execution_time.tzinfo or timezone.utc
                     next_nag = datetime.now(tz) + timedelta(minutes=NAGGING_INTERVAL_MINUTES)
-                    self.scheduler.add_job(
-                        execute_reminder_job,
-                        "date",
-                        run_date=next_nag,
-                        args=[reminder_id, True],
-                        id=f"nag_{reminder_id}",
-                        replace_existing=True,
+                    self._schedule_execution(
+                        reminder_id, next_nag, True, False, cycle_due_ts=cycle_due_ts,
+                        snooze_origin=is_snooze_execution or snooze_origin,
                     )
                     scheduled_nagging_job = True
                     logger.info("Scheduled nagging for reminder %s at %s.", reminder_id, next_nag)
-                elif reminder.is_nagging and reminder.status != "completed":
+                elif not historical and reminder.is_nagging and reminder.status != "completed":
                     logger.info(
                         "Nagging limit reached for reminder %s (%s/%s); not scheduling more follow-ups.",
                         reminder_id,
@@ -1033,15 +1099,18 @@ class SchedulerService:
 
                 await session.commit()
                 if merged_snooze:
-                    self.remove_snooze_job(reminder_id)
+                    self.remove_snooze_job(reminder_id, cycle_due_ts=cycle_due_ts)
 
             except Exception as e:
                 await session.rollback()
                 # Critical: if DB state was rolled back, also remove newly created jobs
                 # to keep scheduler and DB state consistent.
                 if scheduled_main_job:
-                    self.remove_reminder_job(reminder_id)
-                elif scheduled_nagging_job:
+                    try:
+                        self.scheduler.remove_job(str(reminder_id))
+                    except JobLookupError:
+                        pass
+                if scheduled_nagging_job:
                     self.remove_nagging_job(reminder_id)
                 logger.error("Error executing reminder %s: %s", reminder_id, e, exc_info=True)
                 raise

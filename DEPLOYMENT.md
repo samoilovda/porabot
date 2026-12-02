@@ -180,7 +180,11 @@ sudo systemctl status porabot
 
 1. **Never commit `.env` to Git** - Add it to `.gitignore`
 2. **Use strong BOT_TOKEN** from @BotFather
-3. **Restrict ALLOWED_USERS** to trusted users only
+3. **For a closed bot**, set `ALLOWED_USERS` to the trusted Telegram user
+   IDs. In `bot/__main__.py`, import `WhitelistMiddleware` from
+   `bot.middlewares.whitelist` and enable its commented registration before
+   `DatabaseMiddleware`. Setting `ALLOWED_USERS` alone leaves Telegram bot
+   access open. The middleware also allows `ADMIN_ID`.
 4. **Regular backups** of `/opt/porabot/data/` directory (see below)
 5. **Keep privacy mode ON** in @BotFather (`/setprivacy` → Enable, the
    default for a new bot). Porabot only works in private DMs — if
@@ -252,14 +256,21 @@ The straightforward way to expose it publicly:
    `docker-compose.yml` (there is none by default, so the container's port
    is not published to the host) — or better, put the proxy on the same
    Docker network and skip publishing the port to the host entirely.
-4. Once that proxy is in place, also set `TRUSTED_PROXY=true`. The `.ics`
-   feed's and Mini App API's per-IP rate limiter otherwise keys on the raw
-   TCP peer address — which, behind a proxy, is always the proxy itself,
-   so every real visitor ends up sharing one rate-limit budget. With
-   `TRUSTED_PROXY=true` it keys on the `X-Forwarded-For` header's first
-   entry instead. Leave it `false` (the default) if the process isn't
-   behind a proxy you control — otherwise any client could just claim to
-   *be* any IP in that header and dodge the limit entirely.
+4. Set `TRUSTED_PROXY=true` only if clients can reach the backend solely
+   through a proxy you control that overwrites `X-Forwarded-For` with the
+   actual client IP. The rate limiter uses the last address in that
+   header when proxy trust is enabled. Keep the default `false` in other
+   deployments to use the TCP peer address.
+
+Treat Mini App `X-Telegram-Init-Data` as a credential. Serve the API over
+HTTPS and exclude this header from proxy and application logs and traces.
+The current API accepts signed init data for up to 24 hours after its
+Telegram auth timestamp, and the deployment has no setting to shorten
+that lifetime or revoke individual values.
+
+Configure the proxy to redact calendar feed URLs under `/ics/` in its
+access logs or disable proxy access logging for that route. Each feed URL
+contains the credential for its calendar.
 
 If `WEB_SERVER_ENABLED` is unset or `false`, the `.ics` feed and Mini App
 links are never generated and no HTTP socket is opened — this only affects

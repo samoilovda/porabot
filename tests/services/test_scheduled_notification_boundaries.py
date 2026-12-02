@@ -83,10 +83,6 @@ async def test_main_fire_schedules_only_the_allowed_number_of_nags(session_facto
         assert reminder.nagging_sent_count == limit
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="The scheduler checks the nag limit only after sending an already dispatched follow-up",
-)
 async def test_already_dispatched_nag_honors_a_lowered_limit(session_factory, bot, clock) -> None:
     async with session_factory() as session:
         session.add(User(id=1, timezone="UTC", language="en"))
@@ -215,24 +211,7 @@ async def test_evening_brief_buttons_match_only_the_visible_overdue_tasks(sessio
     ]
 
 
-@pytest.mark.parametrize(
-    "period",
-    [
-        pytest.param(
-            "morning",
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError, reason="Morning brief includes untrimmed fluid habit titles",
-            ),
-        ),
-        pytest.param(
-            "evening",
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError,
-                reason="The three independently capped evening sections can exceed the Telegram message limit together",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("period", ["morning", "evening"])
 async def test_daily_brief_fits_telegram_message_limit(session_factory, bot, clock, period) -> None:
     morning = period == "morning"
     async with session_factory() as session:

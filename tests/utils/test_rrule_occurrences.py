@@ -50,10 +50,6 @@ def test_rrule_finite_occurrences(rule, anchor, expected) -> None:
     assert previous_occurrence_utc(rule, anchor, "UTC", expected[-1]) == expected[-2]
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="RRULE lookup drops the UTC offset before comparison, skipping the second 02:30 during fall-back",
-)
 def test_next_occurrence_respects_utc_order_during_fall_back() -> None:
     # Berlin's first 02:45 (CEST) is before its second 02:30 (CET).
     assert next_occurrence_utc(

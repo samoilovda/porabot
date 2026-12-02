@@ -60,7 +60,7 @@ Repeticiones reconocidas: cada día / mañana / noche, días laborables, fines d
 
 - **Cuatro idiomas** — i18n completa en ruso, inglés, español y portugués (`bot/lexicon/ru.py`, `en.py`, `es.py`, `pt.py`); el análisis de tiempo en lenguaje natural funciona en los cuatro, incluso en frases mixtas
 - **Zonas horarias** — todo almacenado en UTC; mostrado en la zona horaria local del usuario; transiciones DST correctamente gestionadas
-- **Resúmenes matutinos y nocturnos** — resumen diario a horas configurables
+- **Resúmenes matutinos y nocturnos** — resumen diario a horas configurables, con títulos abreviados cuando sea necesario para que quepa en un mensaje de Telegram
 - **Configuración por usuario** — zona horaria, idioma, horas silenciosas (con ventana separada para fin de semana y excepción para hábitos), límite de nagging, horario de informes
 
 ---

@@ -60,7 +60,7 @@ Recognized repeats: every day / morning / evening, weekdays, weekends, every wee
 
 - **Four languages** — full i18n in Russian, English, Spanish, Portuguese (`bot/lexicon/ru.py`, `en.py`, `es.py`, `pt.py`); natural-language time parsing works in all four, even when a sentence mixes languages
 - **Timezone-aware** — all times stored in UTC; displayed in user's local timezone; DST transitions handled correctly
-- **Morning and evening briefs** — daily summary at configurable times
+- **Morning and evening briefs** — daily summary at configurable times, with shorter previews when needed to fit a Telegram message
 - **Per-user settings** — timezone, language, quiet hours (with a separate weekend window and a habits-can-wake-me exception), nagging limit, reports schedule
 
 ---

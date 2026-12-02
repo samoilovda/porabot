@@ -815,6 +815,11 @@ class SchedulerService:
                 if is_nagging_execution and not reminder.is_nagging:
                     logger.info("Skipping stale nagging execution for reminder %s (nagging disabled).", reminder_id)
                     return
+                max_nag_repeats = max(0, int(reminder.nagging_max_repeats or 0))
+                sent_nags = max(0, int(reminder.nagging_sent_count or 0))
+                if is_nagging_execution and sent_nags >= max_nag_repeats:
+                    logger.info("Skipping stale nagging execution for reminder %s (limit reached).", reminder_id)
+                    return
 
                 user_dao = UserDAO(session)
                 user = await user_dao.get_by_id(reminder.user_id)
@@ -977,7 +982,7 @@ class SchedulerService:
                     reminder.last_fired_at = now_utc_naive
 
                 if is_nagging_execution:
-                    reminder.nagging_sent_count = max(0, int(reminder.nagging_sent_count or 0)) + 1
+                    reminder.nagging_sent_count = sent_nags + 1
                 else:
                     # New reminder cycle starts with zero sent nagging follow-ups.
                     reminder.nagging_sent_count = 0
@@ -1008,8 +1013,7 @@ class SchedulerService:
                         reminder.rrule_string = None
                         reminder.rrule_dtstart = None
                 # Nagging reschedule with per-reminder max repeats.
-                max_nag_repeats = max(0, int(reminder.nagging_max_repeats or 0))
-                sent_nags = max(0, int(reminder.nagging_sent_count or 0))
+                sent_nags = reminder.nagging_sent_count
                 if not gave_up and reminder.is_nagging and reminder.status != "completed" and sent_nags < max_nag_repeats:
                     tz = reminder.execution_time.tzinfo or timezone.utc
                     next_nag = datetime.now(tz) + timedelta(minutes=NAGGING_INTERVAL_MINUTES)

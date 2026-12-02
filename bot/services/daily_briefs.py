@@ -50,13 +50,10 @@ _RECENT_COMPLETION_WINDOW = timedelta(days=2)
 # the "My Tasks" list.
 _BRIEF_ITEMS_LIMIT = 20
 
-# Even with _BRIEF_ITEMS_LIMIT capping item COUNT, a handful of individually
-# long reminder texts (up to 3000 chars each — see ReminderDAO.MAX_TEXT_LENGTH)
-# can still blow the 4096-char message limit on their own. Preview each line
-# instead of rendering the full text, so _BRIEF_ITEMS_LIMIT's arithmetic
-# (worst case ~20 lines) is a real bound on message length, not just an
-# item-count bound.
+# Limit task previews before escaping Markdown, then measure the combined
+# message because sections and Markdown escapes share the same budget.
 _LINE_PREVIEW_CHARS = 100
+_BRIEF_MESSAGE_LIMIT = 4096
 
 
 # ---------------------------------------------------------------------------
@@ -88,6 +85,29 @@ def _build_morning_text(shown_tasks, hidden_count: int, user, l10n: dict) -> str
     return "\n".join(lines)
 
 
+def _build_morning_brief(tasks, fluid_habits, user, l10n: dict) -> str:
+    # Try the original layout first, then use previews and reduce both
+    # sections together until they fit in one message.
+    for item_limit in (None, *range(_BRIEF_ITEMS_LIMIT, 0, -1)):
+        sections = []
+        if tasks:
+            shown_tasks, hidden_tasks = _limit_items(tasks, item_limit or _BRIEF_ITEMS_LIMIT)
+            sections.append(_build_morning_text(shown_tasks, hidden_tasks, user, l10n))
+        if fluid_habits:
+            shown_fluid, hidden_fluid = (fluid_habits, 0) if item_limit is None else _limit_items(fluid_habits, item_limit)
+            lines = [l10n.get("fluid_morning_title", "🌊 **Fluid habits for today:**")]
+            for h in shown_fluid:
+                title = h.reminder_text if item_limit is None else _preview_line(h.reminder_text)
+                lines.append(f"▫️ {escape_markdown(title)}")
+            if hidden_fluid:
+                lines.append(l10n.get("brief_items_more", "…and {count} more").format(count=hidden_fluid))
+            sections.append("\n".join(lines))
+        text = "\n\n".join(sections)
+        if len(text) <= _BRIEF_MESSAGE_LIMIT:
+            break
+    return text
+
+
 def _build_evening_text(
     shown_completed,
     hidden_completed: int,
@@ -99,6 +119,8 @@ def _build_evening_text(
     total_overdue: int,
     user,
     l10n: dict,
+    *,
+    preview_chars: int = _LINE_PREVIEW_CHARS,
 ) -> str:
     """*shown_completed*/*shown_overdue*/*shown_upcoming* must already be
     truncated by the caller via _limit_items — get_evening_wrapup_keyboard
@@ -118,12 +140,12 @@ def _build_evening_text(
     ]
     for t in shown_completed:
         time_str = format_time(t.execution_time, user.timezone, user.show_utc_offset, "%H:%M")
-        lines.append(f"✅ ~{escape_markdown(_preview_line(t.reminder_text))}~ ({time_str})")
+        lines.append(f"✅ ~{escape_markdown(_preview_line(t.reminder_text, preview_chars))}~ ({time_str})")
     if hidden_completed:
         lines.append(l10n.get("brief_items_more", "…and {count} more").format(count=hidden_completed))
     for t in shown_overdue:
         time_str = format_time(t.execution_time, user.timezone, user.show_utc_offset, "%H:%M")
-        lines.append(f"❌ {escape_markdown(_preview_line(t.reminder_text))} ({time_str})")  # BUG-4 fixed: closing paren added
+        lines.append(f"❌ {escape_markdown(_preview_line(t.reminder_text, preview_chars))} ({time_str})")
     if hidden_overdue:
         lines.append(l10n.get("brief_items_more", "…and {count} more").format(count=hidden_overdue))
     if shown_upcoming:
@@ -131,7 +153,7 @@ def _build_evening_text(
         lines.append(l10n.get("brief_evening_upcoming_title", "⏰ **Still today:**"))
         for t in shown_upcoming:
             time_str = format_time(t.execution_time, user.timezone, user.show_utc_offset, "%H:%M")
-            lines.append(f"▫️ {escape_markdown(_preview_line(t.reminder_text))} ({time_str})")
+            lines.append(f"▫️ {escape_markdown(_preview_line(t.reminder_text, preview_chars))} ({time_str})")
         if hidden_upcoming:
             lines.append(l10n.get("brief_items_more", "…and {count} more").format(count=hidden_upcoming))
     return "\n".join(lines)
@@ -436,21 +458,13 @@ async def process_daily_briefs() -> None:
                             # Merged into a single message (was two separate sends)
                             # so there's exactly one brief to pin for the day.
                             fluid_brief_only = [h for h in fluid_habits if (h.fluid_mode or "brief_only") == "brief_only"]
-                            text_sections = []
-                            if tasks:
-                                shown_tasks, hidden_tasks = _limit_items(tasks)
-                                text_sections.append(_build_morning_text(shown_tasks, hidden_tasks, user, l10n))
-                            if fluid_brief_only:
-                                lines = [l10n.get("fluid_morning_title", "🌊 **Fluid habits for today:**")]
-                                for h in fluid_brief_only:
-                                    lines.append(f"▫️ {escape_markdown(h.reminder_text)}")
-                                text_sections.append("\n".join(lines))
+                            text = _build_morning_brief(tasks, fluid_brief_only, user, l10n)
 
                             delivered = True
                             sent_message = None
-                            if text_sections:
+                            if text:
                                 result = await _send_safe(
-                                    bot, user.id, "\n\n".join(text_sections),
+                                    bot, user.id, text,
                                     disable_notification=brief_disable_notification,
                                 )
                                 delivered = bool(result)
@@ -520,18 +534,26 @@ async def process_daily_briefs() -> None:
                                 shown_completed, hidden_completed = _limit_items(completed)
                                 shown_overdue, hidden_overdue = _limit_items(overdue)
                                 shown_upcoming, hidden_upcoming = _limit_items(upcoming)
-                                text = _build_evening_text(
-                                    shown_completed,
-                                    hidden_completed,
-                                    shown_overdue,
-                                    hidden_overdue,
-                                    shown_upcoming,
-                                    hidden_upcoming,
-                                    len(completed),
-                                    len(overdue),
-                                    user,
-                                    l10n,
-                                )
+                                # Shorten previews only on overflow so every shown
+                                # overdue task keeps its wrap-up buttons.
+                                preview_chars = _LINE_PREVIEW_CHARS
+                                while preview_chars > 0:
+                                    text = _build_evening_text(
+                                        shown_completed,
+                                        hidden_completed,
+                                        shown_overdue,
+                                        hidden_overdue,
+                                        shown_upcoming,
+                                        hidden_upcoming,
+                                        len(completed),
+                                        len(overdue),
+                                        user,
+                                        l10n,
+                                        preview_chars=preview_chars,
+                                    )
+                                    if len(text) <= _BRIEF_MESSAGE_LIMIT:
+                                        break
+                                    preview_chars //= 2
                                 delivered = await _send_safe(
                                     bot,
                                     user.id,

@@ -230,21 +230,18 @@ def next_occurrence_utc(
     a user sees shifts even though the recurrence rule didn't change). Doing
     the rrule math in local time keeps the local wall-clock time stable.
     """
-    try:
-        user_tz = resolve_timezone(user_tz_str)
-    except Exception:
-        user_tz = pytz.UTC
-
-    dtstart_local_naive = to_utc_aware(dtstart_utc_naive).astimezone(user_tz).replace(tzinfo=None)
-    after_local_naive = to_utc_aware(after_utc_naive).astimezone(user_tz).replace(tzinfo=None)
-
-    rule = rrulestr(rrule_string, dtstart=dtstart_local_naive)
-    next_local_naive = rule.after(after_local_naive)
-    if next_local_naive is None:
-        return None
-
-    next_local_aware = user_tz.localize(next_local_naive)
-    return to_utc_naive(next_local_aware)
+    rule, user_tz = _local_rule(rrule_string, dtstart_utc_naive, user_tz_str)
+    after_utc = to_utc_naive(after_utc_naive)
+    after_local = _to_local_naive(after_utc, user_tz)
+    # During the first pass through a repeated hour, a rule's usual
+    # localization can put earlier wall-clock times after the cutoff in UTC.
+    overlap = to_utc_naive(user_tz.localize(after_local)) - after_utc
+    search_from = after_local - max(overlap, timedelta(0))
+    for occurrence in rule.xafter(search_from):
+        occurrence_utc = to_utc_naive(user_tz.localize(occurrence))
+        if occurrence_utc > after_utc:
+            return occurrence_utc
+    return None
 
 
 def _local_rule(rrule_string: str, dtstart_utc_naive: datetime, user_tz_str: str):

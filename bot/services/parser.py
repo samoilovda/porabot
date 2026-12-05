@@ -659,6 +659,16 @@ class InputParser:
                 parsed_datetime = tz_obj.localize(
                     datetime(numeric_date.year, numeric_date.month, numeric_date.day, clock.hour, clock.minute)
                 )
+                if match.group(4) is None and parsed_datetime <= now_local:
+                    for year_offset in range(1, 9):
+                        try:
+                            rolled = date(numeric_date.year + year_offset, numeric_date.month, numeric_date.day)
+                        except ValueError:
+                            continue
+                        parsed_datetime = tz_obj.localize(
+                            datetime(rolled.year, rolled.month, rolled.day, clock.hour, clock.minute)
+                        )
+                        break
             else:
                 parsed_datetime = tz_obj.localize(
                     datetime(numeric_date.year, numeric_date.month, numeric_date.day)

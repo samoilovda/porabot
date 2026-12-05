@@ -541,7 +541,13 @@ class ReminderDAO(BaseDAO[Reminder]):
             await self.session.flush()
 
     async def get_today_tasks_by_status(
-        self, user_id: int, user_tz_str: str, status: str, *, include_snoozed: bool = False,
+        self,
+        user_id: int,
+        user_tz_str: str,
+        status: str,
+        *,
+        include_snoozed: bool = False,
+        now_utc: Optional[datetime] = None,
     ) -> Sequence[Reminder]:
         """
         Fetch tasks for 'today' based on the user's local timezone.
@@ -575,7 +581,11 @@ class ReminderDAO(BaseDAO[Reminder]):
         # docstring for why the previous now_local.replace(hour=0, ...)
         # arithmetic on an already-localized datetime could shift a task
         # out of (or into) "today" on the day of a DST transition.
-        start_utc, end_utc = local_day_bounds_utc(user_tz_str)
+        start_utc, end_utc = (
+            local_day_bounds_utc(user_tz_str, now_utc=now_utc)
+            if now_utc is not None
+            else local_day_bounds_utc(user_tz_str)
+        )
 
         if status == "completed":
             # Completed list is based on completion moment, not current status,
@@ -621,7 +631,12 @@ class ReminderDAO(BaseDAO[Reminder]):
         return result.scalars().all()
 
     async def get_today_pending_tasks(
-        self, user_id: int, user_tz_str: str, *, include_snoozed: bool = False,
+        self,
+        user_id: int,
+        user_tz_str: str,
+        *,
+        include_snoozed: bool = False,
+        now_utc: Optional[datetime] = None,
     ) -> Sequence[Reminder]:
         """
         Get today's pending tasks for daily briefs.
@@ -638,9 +653,17 @@ class ReminderDAO(BaseDAO[Reminder]):
         Example:
             >>> pending = await dao.get_today_pending_tasks(123456, "Europe/Moscow")
         """
-        return await self.get_today_tasks_by_status(user_id, user_tz_str, "pending", include_snoozed=include_snoozed)
+        return await self.get_today_tasks_by_status(
+            user_id, user_tz_str, "pending", include_snoozed=include_snoozed, now_utc=now_utc
+        )
 
-    async def get_today_completed_tasks(self, user_id: int, user_tz_str: str) -> Sequence[Reminder]:
+    async def get_today_completed_tasks(
+        self,
+        user_id: int,
+        user_tz_str: str,
+        *,
+        now_utc: Optional[datetime] = None,
+    ) -> Sequence[Reminder]:
         """
         Get today's completed tasks for daily briefs.
 
@@ -656,7 +679,7 @@ class ReminderDAO(BaseDAO[Reminder]):
         Example:
             >>> completed = await dao.get_today_completed_tasks(123456, "Europe/Moscow")
         """
-        return await self.get_today_tasks_by_status(user_id, user_tz_str, "completed")
+        return await self.get_today_tasks_by_status(user_id, user_tz_str, "completed", now_utc=now_utc)
 
     async def get_recent_completed_tasks(
         self,

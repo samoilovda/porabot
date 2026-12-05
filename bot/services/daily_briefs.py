@@ -153,7 +153,7 @@ def _build_evening_text(
     ]
     for t in shown_completed:
         time_str = format_time(t.execution_time, user.timezone, user.show_utc_offset, "%H:%M")
-        lines.append(f"✅ ~{escape_markdown(_preview_line(t.reminder_text, preview_chars))}~ ({time_str})")
+        lines.append(f"✅ {escape_markdown(_preview_line(t.reminder_text, preview_chars))} ({time_str})")
     if hidden_completed:
         lines.append(l10n.get("brief_items_more", "…and {count} more").format(count=hidden_completed))
     for t in shown_overdue:
@@ -170,6 +170,34 @@ def _build_evening_text(
         if hidden_upcoming:
             lines.append(l10n.get("brief_items_more", "…and {count} more").format(count=hidden_upcoming))
     return "\n".join(lines)
+
+
+def build_evening_brief_text(completed, overdue, upcoming, user, l10n: dict) -> tuple[str, list]:
+    """Build evening brief text (shortening previews only on overflow so every
+    shown overdue task keeps its wrap-up buttons) and return (text, shown_overdue)."""
+    shown_completed, hidden_completed = _limit_items(completed)
+    shown_overdue, hidden_overdue = _limit_items(overdue)
+    shown_upcoming, hidden_upcoming = _limit_items(upcoming)
+    preview_chars = _LINE_PREVIEW_CHARS
+    text = ""
+    while preview_chars > 0:
+        text = _build_evening_text(
+            shown_completed,
+            hidden_completed,
+            shown_overdue,
+            hidden_overdue,
+            shown_upcoming,
+            hidden_upcoming,
+            len(completed),
+            len(overdue),
+            user,
+            l10n,
+            preview_chars=preview_chars,
+        )
+        if len(text) <= _BRIEF_MESSAGE_LIMIT:
+            break
+        preview_chars //= 2
+    return text, shown_overdue
 
 
 async def _claim_brief_slot(session, *, user, column, today_str: str) -> bool:
@@ -544,29 +572,9 @@ async def process_daily_briefs() -> None:
                             upcoming = [t for t in pending if t.execution_time > now_utc_naive]
                             delivered = True
                             if completed or pending:
-                                shown_completed, hidden_completed = _limit_items(completed)
-                                shown_overdue, hidden_overdue = _limit_items(overdue)
-                                shown_upcoming, hidden_upcoming = _limit_items(upcoming)
-                                # Shorten previews only on overflow so every shown
-                                # overdue task keeps its wrap-up buttons.
-                                preview_chars = _LINE_PREVIEW_CHARS
-                                while preview_chars > 0:
-                                    text = _build_evening_text(
-                                        shown_completed,
-                                        hidden_completed,
-                                        shown_overdue,
-                                        hidden_overdue,
-                                        shown_upcoming,
-                                        hidden_upcoming,
-                                        len(completed),
-                                        len(overdue),
-                                        user,
-                                        l10n,
-                                        preview_chars=preview_chars,
-                                    )
-                                    if len(text) <= _BRIEF_MESSAGE_LIMIT:
-                                        break
-                                    preview_chars //= 2
+                                text, shown_overdue = build_evening_brief_text(
+                                    completed, overdue, upcoming, user, l10n
+                                )
                                 delivered = await _send_safe(
                                     bot,
                                     user.id,

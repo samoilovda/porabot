@@ -34,6 +34,7 @@ from bot.services.scheduler import SchedulerService
 from bot.states.reminder import ReminderWizard
 from bot.utils.markdown import escape_markdown, escape_markdown_v2
 from bot.utils.tags import extract_tags_and_priority
+from bot.utils.telegram import safe_edit_text
 from bot.utils.time_ext import format_time, next_occurrence_utc, to_utc_aware, to_utc_naive
 
 logger = logging.getLogger(__name__)
@@ -233,8 +234,11 @@ async def _apply_repeat_change(
 
 async def _render_repeat_builder(message: Message, reminder, l10n: dict[str, Any]) -> None:
     end_label = _rrule_end_label(reminder.rrule_string if reminder.is_recurring else None, l10n)
-    await message.edit_text(
-        l10n.get("repeat_builder_title", "🔁 Configure repeat:"),
+    title = l10n.get("repeat_builder_title", "🔁 Configure repeat:")
+    current = escape_markdown(_rrule_text(reminder, l10n))
+    await safe_edit_text(
+        message,
+        f"{title}\n`{current}`",
         reply_markup=get_repeat_builder_keyboard(reminder.id, l10n, end_label),
     )
 
@@ -663,6 +667,10 @@ async def _save_and_show_edit(
     if edit_reminder_id:
         new_reminder = await reminder_dao.get_owned(edit_reminder_id, user.id)
         if new_reminder:
+            if is_snooze_mode and getattr(new_reminder, "status", None) == "completed":
+                await state.clear()
+                await source_message.answer(l10n.get("already_done", "Already done ✅"))
+                return
             if stale_one_off_snooze(new_reminder, cycle_due_ts):
                 await state.clear()
                 await source_message.answer(l10n["context_expired"])
@@ -728,6 +736,8 @@ async def _save_and_show_edit(
                 new_reminder.snoozed_until = None  # editing the series drops a pending snooze
         else:
             logger.warning("Reminder %s not found during edit.", edit_reminder_id)
+            await state.clear()
+            await source_message.answer(l10n["item_not_found"])
             return
     else:
         if recurrence_rrule:

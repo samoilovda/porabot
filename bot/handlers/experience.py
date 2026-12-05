@@ -19,6 +19,7 @@ from bot.services.habit_pause import is_paused
 from bot.services.scheduler import SchedulerService
 from bot.services.ui_context import create_context, get_context
 from bot.utils.fluid_habit import fluid_time_label
+from bot.utils.telegram import safe_edit_text
 from bot.utils.time_ext import format_time, to_utc_naive
 from bot.utils.timezone import resolve_timezone
 
@@ -252,8 +253,10 @@ async def render_list(message, dao, user, l10n, context, page, *, edit=True, und
             _button(l10n["btn_completed_tasks"], "show_completed"),
             _button(l10n["btn_refresh"], f"nav:{context.token}:{page}"),
         )
-    send = message.edit_text if edit else message.answer
-    await send("\n\n".join(lines), reply_markup=builder.as_markup(), parse_mode=None)
+    if edit:
+        await safe_edit_text(message, "\n\n".join(lines), reply_markup=builder.as_markup(), parse_mode=None)
+    else:
+        await message.answer("\n\n".join(lines), reply_markup=builder.as_markup(), parse_mode=None)
 
 
 @router.callback_query(F.data.startswith("uxlist:"))
@@ -336,7 +339,8 @@ async def task_action(
             # redraw the list without the stale Undo button.
             await callback.answer(l10n["undo_too_late"], show_alert=True)
             return await render_list(callback.message, reminder_dao, user, l10n, context, page)
-        return await callback.answer(l10n["item_not_found"], show_alert=True)
+        await callback.answer(l10n["item_not_found"], show_alert=True)
+        return await render_list(callback.message, reminder_dao, user, l10n, context, page)
     await state.clear()
     await state.update_data(nav_token=token, nav_page=page)
     if action == "detail":
@@ -420,7 +424,12 @@ async def task_action(
                 callback.model_copy(update={"data": f"task_settings_{rid}"}), reminder_dao, user, l10n
             )
         else:
-            await callback_snooze_show(callback.model_copy(update={"data": f"snooze_show_{rid}"}), l10n)
+            await callback_snooze_show(
+                callback.model_copy(update={"data": f"snooze_show_{rid}"}),
+                l10n,
+                reminder_dao=reminder_dao,
+                user=user,
+            )
         # Durable return remains available even while a nested legacy screen is open.
         await callback.message.answer(
             l10n["back_results"],
@@ -446,9 +455,11 @@ async def task_action(
         if len(cycle) != 1 or cycle[0] != str(
             int(to_utc_naive(task.execution_time).replace(tzinfo=timezone.utc).timestamp())
         ):
-            return await callback.answer(l10n["context_expired"], show_alert=True)
+            await callback.answer(l10n["context_expired"], show_alert=True)
+            return await render_list(callback.message, reminder_dao, user, l10n, context, page)
         if task.status == "completed":
-            return await callback.answer(l10n["already_done"])
+            await callback.answer(l10n["already_done"])
+            return await render_list(callback.message, reminder_dao, user, l10n, context, page)
         await reminder_dao.mark_done(rid)
         if task.is_recurring:
             task.completed_for_execution_time = task.execution_time
@@ -456,6 +467,8 @@ async def task_action(
         if not task.is_recurring:
             scheduler_service.remove_reminder_job(rid)
         scheduler_service.remove_nagging_job(rid)
+        if hasattr(scheduler_service, "remove_snooze_job"):
+            scheduler_service.remove_snooze_job(rid)
         await render_list(callback.message, reminder_dao, user, l10n, context, page, undo_done=rid)
     elif action == "undone":
         from bot.handlers.reminders_completion import callback_done_undo
@@ -540,7 +553,11 @@ async def habit_action(callback, task, cycle, action, dao, events, scheduler, us
             scheduler.schedule_reminder(
                 task.id, datetime.now(timezone.utc) + timedelta(minutes=15), is_nagging=task.is_nagging
             )
-    await callback.answer(l10n["btn_done"] if changed else l10n["already_done"])
+    if changed:
+        answer_text = l10n["done_undo_done"] if action == "habitundo" else l10n["btn_done"]
+    else:
+        answer_text = l10n["already_done"]
+    await callback.answer(answer_text)
 
 
 def daily_cycle(task, user, today):

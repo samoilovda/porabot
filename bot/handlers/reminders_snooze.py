@@ -56,14 +56,39 @@ def _cycle_from_done_button(message: Message, reminder_id: int) -> int | None:
     return None
 
 
+async def _clear_markup_safe(message: Any) -> None:
+    if message is None or not hasattr(message, "edit_reply_markup"):
+        return
+    try:
+        await message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+
+
 @router.callback_query(F.data.startswith("snooze_show_"))
-async def callback_snooze_show(callback: CallbackQuery, l10n: dict[str, Any]) -> None:
+async def callback_snooze_show(
+    callback: CallbackQuery,
+    l10n: dict[str, Any],
+    reminder_dao: ReminderDAO | None = None,
+    user: User | None = None,
+) -> None:
     try:
         reminder_id = int(callback.data.split("snooze_show_")[1])
     except (IndexError, ValueError) as e:
         logger.error("Malformed snooze_show callback data %r: %s", callback.data, e)
         return await callback.answer(l10n["invalid_action"], show_alert=True)
-    await callback.message.edit_reply_markup(reply_markup=get_snooze_keyboard(reminder_id, l10n))
+    if reminder_dao is not None and user is not None:
+        reminder = await reminder_dao.get_owned(reminder_id, user.id)
+        if not reminder:
+            await _clear_markup_safe(callback.message)
+            return await callback.answer(l10n["item_not_found"], show_alert=True)
+        if getattr(reminder, "status", None) == "completed":
+            await _clear_markup_safe(callback.message)
+            return await callback.answer(l10n.get("already_done", "Already done ✅"))
+    try:
+        await callback.message.edit_reply_markup(reply_markup=get_snooze_keyboard(reminder_id, l10n))
+    except TelegramBadRequest:
+        pass
     await callback.answer()
 
 
@@ -87,10 +112,15 @@ async def callback_snooze_act(
 
     reminder = await reminder_dao.get_owned(reminder_id, user.id)
     if not reminder:
+        await _clear_markup_safe(callback.message)
         return await callback.answer(l10n["task_not_found"], show_alert=True)
+    if getattr(reminder, "status", None) == "completed":
+        await _clear_markup_safe(callback.message)
+        return await callback.answer(l10n.get("already_done", "Already done ✅"))
     if cycle_due_ts is None:
         cycle_due_ts = _cycle_from_done_button(callback.message, reminder_id)
     if stale_one_off_snooze(reminder, cycle_due_ts):
+        await _clear_markup_safe(callback.message)
         return await callback.answer(l10n["context_expired"], show_alert=True)
     if cycle_due_ts is None and getattr(reminder, "is_recurring", False):
         cycle_due_ts = active_habit_cycle_ts(reminder)
@@ -245,6 +275,7 @@ async def callback_snooze_act(
             await callback.message.delete()
         except TelegramBadRequest as e:
             logger.warning("Could not delete snooze confirmation for reminder %s: %s", reminder.id, e)
+            await _clear_markup_safe(callback.message)
     await callback.answer(l10n["snoozed_toast"])
 
 

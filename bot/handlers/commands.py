@@ -6,6 +6,7 @@ from typing import Any
 
 from aiogram import F, Router
 from aiogram.enums import ChatMemberStatus
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
@@ -57,7 +58,13 @@ async def callback_set_lang(
     # and make the preference durable before reporting success to Telegram.
     await user_dao.session.commit()
     new_l10n = get_l10n(lang_code)
-    await callback.message.delete()
+    try:
+        await callback.message.delete()
+    except TelegramBadRequest:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
     await callback.message.answer(new_l10n["lang_set"], reply_markup=None if is_onboarding else get_main_menu_keyboard(new_l10n))
 
     if is_onboarding:
@@ -104,7 +111,10 @@ async def callback_cancel(callback: CallbackQuery, state: FSMContext, l10n: dict
     data = await state.get_data()
     text = await _cancel_text(state, l10n)
     await state.clear()
-    await callback.message.edit_reply_markup(reply_markup=None)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
     await callback.message.answer(text, reply_markup=get_main_menu_keyboard(l10n))
     await _cancel_return(callback.message,data,reminder_dao,user,l10n)
 

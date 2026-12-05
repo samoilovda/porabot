@@ -14,7 +14,7 @@ from typing import Any
 
 import pytz
 from aiogram import F, Router
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
@@ -388,6 +388,27 @@ async def _draft_matches(callback: CallbackQuery, state: FSMContext, l10n: dict[
     return False
 
 
+async def _delete_or_clear_markup(message: Any) -> None:
+    if message is None:
+        return
+    try:
+        await message.delete()
+    except TelegramBadRequest:
+        try:
+            await message.edit_reply_markup(reply_markup=None)
+        except (TelegramBadRequest, AttributeError):
+            pass
+
+
+async def _clear_markup_safe(message: Any) -> None:
+    if message is None or not hasattr(message, "edit_reply_markup"):
+        return
+    try:
+        await message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+
+
 @router.callback_query(ReminderWizard.choosing_time, F.data.regexp(r"^t[dftm]:"))
 async def callback_time_selected(
     callback: CallbackQuery, state: FSMContext, user: User, l10n: dict[str, Any],
@@ -436,7 +457,7 @@ async def callback_time_selected(
     if execution_time:
         await state.update_data(execution_time=execution_time.isoformat())
         await callback.answer()
-        await callback.message.delete()
+        await _delete_or_clear_markup(callback.message)
         await _save_and_show_edit(callback.message, state, l10n, user, reminder_dao, scheduler_service)
     else:
         await callback.answer(l10n.get("parse_error", "❌ Unknown option"), show_alert=True)
@@ -472,7 +493,7 @@ async def callback_parse_confirm_yes(
     if not await _draft_matches(callback, state, l10n, _parse_confirm_parts(callback.data)[0]):
         return
     await callback.answer()
-    await callback.message.delete()
+    await _delete_or_clear_markup(callback.message)
     await _save_and_show_edit(callback.message, state, l10n, user, reminder_dao, scheduler_service)
 
 
@@ -574,7 +595,9 @@ async def callback_edit_scope(callback: CallbackQuery, state: FSMContext, user: 
     await state.update_data(scope_nonce=None)
     reminder = await reminder_dao.get_owned(data.get("edit_reminder_id"), user.id)
     if not reminder:
+        await _clear_markup_safe(callback.message)
         return await callback.answer(l10n["item_not_found"], show_alert=True)
+    await _clear_markup_safe(callback.message)
     await state.update_data(is_snooze_mode=parts[2] == "one", series_confirmed=False)
     candidate = data.get("scope_candidate")
     await state.set_state(ReminderWizard.choosing_time)
@@ -595,5 +618,6 @@ async def callback_series_confirm(callback: CallbackQuery, state: FSMContext, us
     if not task or task.rrule_string!=data.get("series_rule") or user.timezone!=data.get("series_zone"):
         return await callback.answer(l10n["invalid_action"],show_alert=True)
     await state.update_data(series_confirmed=True,series_nonce=None)
+    await _clear_markup_safe(callback.message)
     await _save_and_show_edit(callback.message, state, l10n, user, reminder_dao, scheduler_service)
     await callback.answer()

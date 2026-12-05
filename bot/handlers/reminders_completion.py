@@ -26,9 +26,11 @@ from bot.handlers.reminders_shared import (
     pending_snooze_matches,
 )
 from bot.keyboards.inline import get_done_followup_keyboard
+from bot.services.daily_briefs import build_evening_brief_text
 from bot.services.scheduler import SchedulerService
 from bot.states.reminder import ReminderWizard
-from bot.utils.markdown import escape_markdown, escape_markdown_v2
+from bot.utils.markdown import escape_markdown, escape_markdown_v2, strip_markdown_escapes
+from bot.utils.telegram import _is_not_modified
 from bot.utils.time_ext import format_time, next_occurrence_utc, to_utc_aware
 from bot.utils.timezone import resolve_timezone
 
@@ -36,35 +38,98 @@ router = Router(name="reminders_completion")
 logger = logging.getLogger(__name__)
 
 
+async def _clear_reply_markup_safe(message: Any) -> None:
+    if message is None or not hasattr(message, "edit_reply_markup"):
+        return
+    try:
+        await message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
 
-def _replace_wrapup_row(
+
+def _wrapup_row_task_id(row: list[InlineKeyboardButton]) -> int | None:
+    for button in row:
+        data = button.callback_data or ""
+        for prefix in ("wrap_done_", "wrap_not_done_", "wrap_task_"):
+            if data.startswith(prefix):
+                try:
+                    return int(data[len(prefix):])
+                except ValueError:
+                    return None
+    return None
+
+
+def _prune_wrapup_markup(
     reply_markup: InlineKeyboardMarkup | None,
     *,
-    callback_data: str,
-    status_text: str,
+    resolved_task_id: int | None,
+    active_overdue_ids: set[int] | None = None,
 ) -> InlineKeyboardMarkup | None:
-    """Replace one evening-wrap-up action row with its selected status."""
+    """Drop the resolved task's row (plus any legacy wrap_selected rows or
+    rows for tasks that are no longer overdue in DB). Returns None when no
+    actionable rows remain so the keyboard disappears completely."""
     if not reply_markup:
         return None
 
     rows: list[list[InlineKeyboardButton]] = []
     for row in reply_markup.inline_keyboard:
-        if any(button.callback_data == callback_data for button in row):
-            task_button = row[0] if row else None
-            if task_button:
-                rows.append(
-                    [
-                        InlineKeyboardButton(
-                            text=task_button.text,
-                            callback_data=task_button.callback_data or "wrap_task",
-                        ),
-                        InlineKeyboardButton(text=status_text, callback_data="wrap_selected"),
-                    ]
-                )
+        if any(button.callback_data == "wrap_selected" for button in row):
             continue
+        row_task_id = _wrapup_row_task_id(row)
+        if row_task_id is not None:
+            if resolved_task_id is not None and row_task_id == resolved_task_id:
+                continue
+            if active_overdue_ids is not None and row_task_id not in active_overdue_ids:
+                continue
         rows.append(row)
 
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+async def _refresh_evening_wrapup_message(
+    callback: CallbackQuery,
+    *,
+    reminder_dao: ReminderDAO,
+    user: User,
+    l10n: dict[str, Any],
+    resolved_task_id: int | None = None,
+    extra_completed: Any = None,
+) -> None:
+    """Redraw the evening brief message text and prune resolved button rows."""
+    now_utc = datetime.now(timezone.utc)
+    now_utc_naive = now_utc.replace(tzinfo=None)
+    query_now_utc: datetime | None = None
+    msg_date = getattr(callback.message, "date", None)
+    if isinstance(msg_date, datetime):
+        msg_utc = to_utc_aware(msg_date)
+        tz = resolve_timezone(user.timezone)
+        if msg_utc.astimezone(tz).date() != now_utc.astimezone(tz).date():
+            query_now_utc = msg_utc
+
+    completed = list(await reminder_dao.get_today_completed_tasks(user.id, user.timezone, now_utc=query_now_utc))
+    if extra_completed is not None and all(t.id != extra_completed.id for t in completed):
+        completed.insert(0, extra_completed)
+    pending = list(await reminder_dao.get_today_pending_tasks(user.id, user.timezone, now_utc=query_now_utc))
+    overdue = [t for t in pending if t.execution_time <= now_utc_naive]
+    upcoming = [t for t in pending if t.execution_time > now_utc_naive]
+
+    text, _ = build_evening_brief_text(completed, overdue, upcoming, user, l10n)
+    new_markup = _prune_wrapup_markup(
+        getattr(callback.message, "reply_markup", None),
+        resolved_task_id=resolved_task_id,
+        active_overdue_ids={t.id for t in overdue},
+    )
+    try:
+        await callback.message.edit_text(text, reply_markup=new_markup, parse_mode="Markdown")
+    except TelegramBadRequest as e:
+        if _is_not_modified(e):
+            return
+        try:
+            await callback.message.edit_text(
+                strip_markdown_escapes(text), reply_markup=new_markup, parse_mode=None
+            )
+        except TelegramBadRequest:
+            pass
 
 
 async def _mark_wrapup_task_done(
@@ -75,19 +140,18 @@ async def _mark_wrapup_task_done(
     scheduler_service: SchedulerService,
     user_id: int,
     user_tz: str,
-) -> bool:
-    """Mark a wrap-up task done without rewriting the whole summary message."""
+) -> tuple[str, Any]:
+    """Mark a wrap-up task done in DB and cancel its active jobs.
+    Returns (status, reminder) where status is 'marked', 'already_done', or 'not_found'."""
     reminder = await reminder_dao.get_owned(reminder_id, user_id)
-    if (
-        not reminder
-        or reminder.status == "completed"
-        or (
-            reminder.is_recurring
-            and reminder.completed_for_execution_time is not None
-            and reminder.completed_for_execution_time >= reminder.execution_time
-        )
+    if not reminder:
+        return "not_found", None
+    if reminder.status == "completed" or (
+        reminder.is_recurring
+        and reminder.completed_for_execution_time is not None
+        and reminder.completed_for_execution_time >= reminder.execution_time
     ):
-        return False
+        return "already_done", reminder
 
     if _is_habit_like(reminder):
         due_at = reminder.habit_active_due_at or reminder.execution_time
@@ -98,7 +162,7 @@ async def _mark_wrapup_task_done(
                 completed_at_utc_naive=datetime.now(timezone.utc).replace(tzinfo=None),
             )
             if streak_result.get("already_counted"):
-                return False
+                return "already_done", reminder
             await habit_event_dao.record(
                 reminder=reminder,
                 user_tz=user_tz,
@@ -111,7 +175,9 @@ async def _mark_wrapup_task_done(
     if not reminder.is_recurring:
         scheduler_service.remove_reminder_job(reminder_id)
     scheduler_service.remove_nagging_job(reminder_id)
-    return True
+    if hasattr(scheduler_service, "remove_snooze_job"):
+        scheduler_service.remove_snooze_job(reminder_id)
+    return "marked", reminder
 
 
 @router.callback_query(F.data.startswith("wrap_task_"))
@@ -120,8 +186,25 @@ async def callback_wrapup_task_label(callback: CallbackQuery, l10n: dict[str, An
 
 
 @router.callback_query(F.data == "wrap_selected")
-async def callback_wrapup_selected(callback: CallbackQuery) -> None:
-    await callback.answer()
+async def callback_wrapup_selected(
+    callback: CallbackQuery,
+    reminder_dao: ReminderDAO | None = None,
+    user: User | None = None,
+    l10n: dict[str, Any] | None = None,
+) -> None:
+    """Legacy callback from evening briefs sent before wrap-up redraw was fixed:
+    refresh the summary, strip stale wrap_selected rows, and answer clearly."""
+    if reminder_dao is not None and user is not None and l10n is not None:
+        await _refresh_evening_wrapup_message(
+            callback, reminder_dao=reminder_dao, user=user, l10n=l10n
+        )
+    else:
+        pruned = _prune_wrapup_markup(getattr(callback.message, "reply_markup", None), resolved_task_id=None)
+        try:
+            await callback.message.edit_reply_markup(reply_markup=pruned)
+        except TelegramBadRequest:
+            pass
+    await callback.answer((l10n or {}).get("already_done", "Already done ✅"))
 
 
 @router.callback_query(F.data.startswith("wrap_done_"))
@@ -139,7 +222,7 @@ async def callback_wrapup_done(
         await callback.answer(l10n["invalid_action"], show_alert=True)
         return
 
-    marked = await _mark_wrapup_task_done(
+    status, reminder = await _mark_wrapup_task_done(
         reminder_id,
         reminder_dao=reminder_dao,
         habit_event_dao=habit_event_dao,
@@ -147,22 +230,21 @@ async def callback_wrapup_done(
         user_id=user.id,
         user_tz=user.timezone,
     )
-    status_text = l10n.get("btn_done_short", "Done")
-    try:
-        await callback.message.edit_reply_markup(
-            reply_markup=_replace_wrapup_row(
-                callback.message.reply_markup,
-                callback_data=callback.data,
-                status_text=status_text,
-            )
-        )
-    except TelegramBadRequest:
-        pass
-    await callback.answer(
-        l10n.get("wrapup_done_saved", "✅ Marked done for tonight.")
-        if marked
-        else l10n.get("already_done", "Already done ✅")
+    await _refresh_evening_wrapup_message(
+        callback,
+        reminder_dao=reminder_dao,
+        user=user,
+        l10n=l10n,
+        resolved_task_id=reminder_id,
+        extra_completed=reminder if status == "marked" else None,
     )
+    if status == "marked":
+        answer_text = l10n.get("wrapup_done_saved", "✅ Marked done for tonight.")
+    elif status == "already_done":
+        answer_text = l10n.get("already_done", "Already done ✅")
+    else:
+        answer_text = l10n["item_not_found"]
+    await callback.answer(answer_text)
 
 
 @router.callback_query(F.data.startswith("wrap_not_done_"))
@@ -172,6 +254,7 @@ async def callback_wrapup_not_done(
     habit_event_dao: HabitEventDAO,
     user: User,
     l10n: dict[str, Any],
+    scheduler_service: SchedulerService | None = None,
 ) -> None:
     try:
         reminder_id = int(callback.data.split("wrap_not_done_")[1])
@@ -180,9 +263,27 @@ async def callback_wrapup_not_done(
         return
 
     reminder = await reminder_dao.get_owned(reminder_id, user.id)
-    kind = reminder.kind if reminder else ReminderKind.TASK
+    if not reminder:
+        await _refresh_evening_wrapup_message(
+            callback, reminder_dao=reminder_dao, user=user, l10n=l10n, resolved_task_id=reminder_id
+        )
+        await callback.answer(l10n["item_not_found"])
+        return
+
+    if reminder.status == "completed" or (
+        reminder.is_recurring
+        and reminder.completed_for_execution_time is not None
+        and reminder.completed_for_execution_time >= reminder.execution_time
+    ):
+        await _refresh_evening_wrapup_message(
+            callback, reminder_dao=reminder_dao, user=user, l10n=l10n, resolved_task_id=reminder_id
+        )
+        await callback.answer(l10n.get("already_done", "Already done ✅"))
+        return
+
+    kind = reminder.kind
     is_fluid = kind == ReminderKind.FLUID_HABIT
-    if reminder and kind != ReminderKind.TASK:
+    if kind != ReminderKind.TASK:
         record_kwargs: dict[str, Any] = {}
         if is_fluid:
             try:
@@ -191,7 +292,7 @@ async def callback_wrapup_not_done(
                 tz = pytz.UTC
             record_kwargs["local_date"] = datetime.now(tz).date().isoformat()
         else:
-            record_kwargs["due_at_utc_naive"] = reminder.habit_active_due_at
+            record_kwargs["due_at_utc_naive"] = reminder.habit_active_due_at or reminder.execution_time
         recorded = await habit_event_dao.record(
             reminder=reminder,
             user_tz=user.timezone,
@@ -205,18 +306,14 @@ async def callback_wrapup_not_done(
             else:
                 reminder.habit_streak_current = 0
             await reminder_dao.mark_habit_not_today(reminder.id)
+        if scheduler_service is not None:
+            scheduler_service.remove_nagging_job(reminder.id)
+            if hasattr(scheduler_service, "remove_snooze_job"):
+                scheduler_service.remove_snooze_job(reminder.id)
 
-    status_text = l10n.get("btn_not_done_short", "Not done")
-    try:
-        await callback.message.edit_reply_markup(
-            reply_markup=_replace_wrapup_row(
-                callback.message.reply_markup,
-                callback_data=callback.data,
-                status_text=status_text,
-            )
-        )
-    except TelegramBadRequest:
-        pass
+    await _refresh_evening_wrapup_message(
+        callback, reminder_dao=reminder_dao, user=user, l10n=l10n, resolved_task_id=reminder_id
+    )
     await callback.answer(l10n.get("wrapup_not_done_saved", "❌ Left as not done for tonight."))
 
 @router.callback_query(F.data.startswith("done_task_"))
@@ -262,6 +359,7 @@ async def callback_task_done(
             )
         )
     ):
+        await _clear_reply_markup_safe(callback.message)
         await callback.answer(l10n.get("already_done", "Already done ✅"))
         return
 
@@ -269,6 +367,7 @@ async def callback_task_done(
         newly_done = await reminder_dao.mark_fluid_habit_done_today(reminder.id, user.timezone)
         scheduler_service.remove_nagging_job(reminder.id)
         if not newly_done:
+            await _clear_reply_markup_safe(callback.message)
             await callback.answer(l10n.get("already_done", "Already done ✅"))
             return
         try:
@@ -303,6 +402,7 @@ async def callback_task_done(
                 replace_automatic_miss=cycle_due_ts is not None and parts[2:] == ["snz"],
             )
             if not recorded:
+                await _clear_reply_markup_safe(callback.message)
                 await callback.answer(l10n.get("already_done", "Already done ✅"))
                 return
             if not historical:
@@ -375,6 +475,7 @@ async def callback_done_note(
         return await callback.answer(l10n["invalid_action"], show_alert=True)
     reminder = await reminder_dao.get_owned(reminder_id, user.id)
     if not reminder:
+        await _clear_reply_markup_safe(callback.message)
         return await callback.answer(l10n["item_not_found"], show_alert=True)
     await state.set_state(ReminderWizard.waiting_for_done_note)
     await state.update_data(done_note_reminder_id=reminder.id)
@@ -505,7 +606,15 @@ async def callback_not_relevant(
 
     reminder = await reminder_dao.get_owned(reminder_id, user.id)
     if not reminder:
+        await _clear_reply_markup_safe(callback.message)
         return await callback.answer(l10n["item_not_found"], show_alert=True)
+    if getattr(reminder, "status", None) == "completed" or (
+        getattr(reminder, "is_recurring", False)
+        and getattr(reminder, "completed_for_execution_time", None) is not None
+        and reminder.completed_for_execution_time >= reminder.execution_time
+    ):
+        await _clear_reply_markup_safe(callback.message)
+        return await callback.answer(l10n.get("already_done", "Already done ✅"))
 
     await reminder_dao.mark_habit_not_today(reminder.id)
     scheduler_service.remove_nagging_job(reminder.id)
@@ -553,6 +662,7 @@ async def callback_done_undo(
 
     reminder = await reminder_dao.get_owned(reminder_id, user.id)
     if not reminder:
+        await _clear_reply_markup_safe(callback.message)
         return await callback.answer(l10n["item_not_found"], show_alert=True)
     historical = is_historical_habit_cycle(reminder, cycle_due_ts)
 

@@ -91,9 +91,12 @@ async def batch_action(
     context = await get_context(session, token, user.id, "batch")
     if context is None:
         return await callback.answer(l10n["context_expired"], show_alert=True)
-    if context.result is not None:
-        return await callback.answer(l10n["recovery_done_all_done"].format(count=context.result), show_alert=True)
     payload = json.loads(context.payload_json)
+    if context.result is not None:
+        if context.result == "processing":
+            return await callback.answer(l10n["already_done"], show_alert=True)
+        done_key = "recovery_snooze_all_done" if payload.get("action") == "snooze" else "recovery_done_all_done"
+        return await callback.answer(l10n[done_key].format(count=context.result), show_alert=True)
     if action == "toggle":
         if not 0 <= index < len(payload["items"]):
             return await callback.answer(l10n["invalid_action"], show_alert=True)

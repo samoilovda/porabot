@@ -290,6 +290,7 @@ EN: dict[str, Any] = {
     'done_skip_next_done': '⏭ Next occurrence skipped. New time: {time}',
     'done_skip_next_failed': "❌ I couldn't skip next occurrence for this task.",
     'done_undo_done': '↩ Done action was undone. Task is active again.',
+    'done_undo_history': '↩ Completion undone.',
     'task_settings_title': '⚙️ Settings for: {text}',
     'nagging_limit_prompt': 'How many follow-up nag messages should I send for this task? Send a number from {min} to {max}. Current: {count}.',
     'nagging_limit_invalid': '❌ Please send a number from {min} to {max}.',

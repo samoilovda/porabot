@@ -10,7 +10,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy.exc import OperationalError
 
@@ -29,6 +29,7 @@ from bot.handlers.reminders import (
     _soft_delete_reminder,
     active_auto_delete_tasks,
 )
+from bot.handlers.reminders_shared import is_historical_habit_cycle, pending_snooze_matches
 from bot.keyboards.inline import get_undo_delete_keyboard
 from bot.services.habit_pause import apply_pause, is_paused, valid_pause_date
 from bot.services.parser import InputParser
@@ -129,10 +130,41 @@ def get_habits_keyboard(l10n: dict[str, Any]) -> InlineKeyboardBuilder:
 # get_habits_keyboard above are still used throughout this module and
 # imported from here by menu.py's btn_habits.
 
+async def _clear_markup_safe(message: Any) -> None:
+    if message is None or not hasattr(message, "edit_reply_markup"):
+        return
+    try:
+        await message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+
+
+async def _delete_or_clear_markup(message: Any) -> None:
+    if message is None:
+        return
+    try:
+        await message.delete()
+    except TelegramBadRequest:
+        await _clear_markup_safe(message)
+
+
+def _remove_button_by_callback(
+    reply_markup: InlineKeyboardMarkup | None, callback_data: str
+) -> InlineKeyboardMarkup | None:
+    if not reply_markup or not getattr(reply_markup, "inline_keyboard", None):
+        return None
+    rows: list[list[InlineKeyboardButton]] = []
+    for row in reply_markup.inline_keyboard:
+        kept = [btn for btn in row if btn.callback_data != callback_data]
+        if kept:
+            rows.append(kept)
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
 @router.callback_query(F.data == "habit_cancel")
 async def cb_habit_cancel(callback: CallbackQuery, state: FSMContext, l10n: dict[str, Any]) -> None:
     await state.clear()
-    await callback.message.delete()
+    await _delete_or_clear_markup(callback.message)
     await callback.answer(l10n["habit_cancelled"])
 
 @router.callback_query(F.data.startswith("habit_preset_"))
@@ -357,6 +389,7 @@ async def confirm_habit_time(callback: CallbackQuery, state: FSMContext, user: U
         await reminder_dao.session.rollback()
         return await callback.answer(l10n["invalid_action"],show_alert=True)
     await _create_fixed_habit(callback.message, state, user, reminder_dao, scheduler_service, l10n, datetime.fromisoformat(data["habit_pending_time"]))
+    await _clear_markup_safe(callback.message)
     await callback.answer()
 
 
@@ -599,42 +632,63 @@ async def cb_fluid_done(
         await callback.answer(l10n["invalid_action"], show_alert=True)
         return
 
-    if not await reminder_dao.get_owned(reminder_id, user.id):
+    reminder = await reminder_dao.get_owned(reminder_id, user.id)
+    if reminder is None:
+        remaining = _remove_button_by_callback(getattr(callback.message, "reply_markup", None), callback.data)
+        try:
+            await callback.message.edit_reply_markup(reply_markup=remaining)
+        except Exception:
+            pass
         await callback.answer(l10n["item_not_found"], show_alert=True)
         return
 
-    done = await reminder_dao.mark_fluid_habit_done_today(reminder_id, user.timezone)
-    if done:
-        reminder = await reminder_dao.get_by_id(reminder_id)
-        if reminder:
-            try:
-                tz = resolve_timezone(user.timezone)
-            except Exception:
-                tz = pytz.UTC
-            await habit_event_dao.record(
-                reminder=reminder,
-                user_tz=user.timezone,
-                outcome="done",
-                source="button",
-                local_date=datetime.now(tz).date().isoformat(),
-            )
+    local_date = await reminder_dao.mark_owned_fluid_habit_done_today(reminder, user.timezone)
+    if local_date is not None:
+        await habit_event_dao.record(
+            reminder=reminder,
+            user_tz=user.timezone,
+            outcome="done",
+            source="button",
+            local_date=local_date,
+        )
         await callback.answer(l10n.get("fluid_done_saved", "✅ Marked as done for today."))
     else:
         await callback.answer(l10n.get("already_done", "Already done ✅"))
 
+    remaining = _remove_button_by_callback(getattr(callback.message, "reply_markup", None), callback.data)
     try:
-        await callback.message.edit_reply_markup(reply_markup=None)
+        await callback.message.edit_reply_markup(reply_markup=remaining)
     except Exception:
         pass
 
 
 @router.callback_query(F.data.startswith("fluid_pick_custom_"))
-async def cb_fluid_pick_custom(callback: CallbackQuery, state: FSMContext, l10n: dict[str, Any]) -> None:
+async def cb_fluid_pick_custom(
+    callback: CallbackQuery,
+    state: FSMContext,
+    l10n: dict[str, Any],
+    reminder_dao: ReminderDAO | None = None,
+    user: User | None = None,
+) -> None:
     try:
         reminder_id = int(callback.data.split("fluid_pick_custom_")[1])
     except Exception:
         await callback.answer(l10n["invalid_action"], show_alert=True)
         return
+    if reminder_dao is not None and user is not None:
+        reminder = await reminder_dao.get_owned(reminder_id, user.id)
+        if not reminder or not reminder.is_fluid_habit:
+            await _clear_markup_safe(callback.message)
+            await callback.answer(l10n["item_not_found"], show_alert=True)
+            return
+        try:
+            tz = resolve_timezone(user.timezone)
+        except Exception:
+            tz = pytz.UTC
+        if reminder.fluid_last_completed_date == datetime.now(tz).date().isoformat():
+            await _clear_markup_safe(callback.message)
+            await callback.answer(l10n.get("already_done", "Already done ✅"))
+            return
     await state.update_data(fluid_pick_reminder_id=reminder_id)
     await state.set_state(HabitState.waiting_for_fluid_time)
     await callback.message.answer(l10n["fluid_time_custom_prompt"], parse_mode="Markdown")
@@ -659,7 +713,17 @@ async def cb_fluid_pick_time(
 
     reminder = await reminder_dao.get_owned(reminder_id, user.id)
     if not reminder or not reminder.is_fluid_habit:
+        await _clear_markup_safe(callback.message)
         await callback.answer(l10n["item_not_found"], show_alert=True)
+        return
+
+    try:
+        tz = resolve_timezone(user.timezone)
+    except Exception:
+        tz = pytz.UTC
+    if reminder.fluid_last_completed_date == datetime.now(tz).date().isoformat():
+        await _clear_markup_safe(callback.message)
+        await callback.answer(l10n.get("already_done", "Already done ✅"))
         return
 
     try:
@@ -679,7 +743,19 @@ async def cb_fluid_pick_time(
         await callback.answer(l10n.get("schedule_error", "❌ Failed to schedule reminder. Please try again."), show_alert=True)
         return
 
-    await callback.answer(l10n["fluid_time_saved"].format(time=hhmm))
+    saved_msg = l10n["fluid_time_saved"].format(time=hhmm)
+    await callback.answer(saved_msg)
+    orig = getattr(callback.message, "text", None)
+    if orig and hasattr(callback.message, "edit_text"):
+        try:
+            await callback.message.edit_text(
+                f"{escape_markdown(orig)}\n\n{saved_msg}",
+                reply_markup=None,
+                parse_mode="Markdown",
+            )
+            return
+        except Exception:
+            pass
     try:
         await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
@@ -756,17 +832,19 @@ async def cb_not_today(
         return
 
     cycle_due_at_utc_naive = None
+    cycle_due_ts = None
     if len(parts) >= 2:
         try:
             cycle_due_ts = int(parts[1])
             cycle_due_at_utc_naive = datetime.fromtimestamp(cycle_due_ts, tz=timezone.utc).replace(tzinfo=None)
-        except ValueError:
-            cycle_due_at_utc_naive = None
+        except (ValueError, OverflowError, OSError):
+            cycle_due_ts = None
 
     reminder = await reminder_dao.get_owned(reminder_id, user.id)
     kind = reminder.kind if reminder else ReminderKind.TASK
     is_fluid = kind == ReminderKind.FLUID_HABIT
     if not reminder or kind == ReminderKind.TASK:
+        await _clear_markup_safe(callback.message)
         await callback.answer(l10n["item_not_found"], show_alert=True)
         return
 
@@ -778,7 +856,7 @@ async def cb_not_today(
             tz = pytz.UTC
         record_kwargs["local_date"] = datetime.now(tz).date().isoformat()
     else:
-        record_kwargs["due_at_utc_naive"] = cycle_due_at_utc_naive or reminder.habit_active_due_at
+        record_kwargs["due_at_utc_naive"] = cycle_due_at_utc_naive or reminder.habit_active_due_at or reminder.execution_time
 
     recorded = await habit_event_dao.record(
         reminder=reminder,
@@ -788,15 +866,29 @@ async def cb_not_today(
         **record_kwargs,
     )
     if not recorded:
+        await _clear_markup_safe(callback.message)
         await callback.answer(l10n.get("already_done", "Already done ✅"))
         return
 
-    if is_fluid:
-        reminder.fluid_streak_current = 0
+    historical = is_historical_habit_cycle(reminder, cycle_due_ts)
+    close_snooze = await pending_snooze_matches(reminder, cycle_due_ts, reminder_dao, scheduler_service)
+    if historical:
+        if close_snooze:
+            reminder.snoozed_until = None
     else:
-        reminder.habit_streak_current = 0
-    await reminder_dao.mark_habit_not_today(reminder.id)
-    scheduler_service.remove_nagging_job(reminder.id)
+        if is_fluid:
+            reminder.fluid_streak_current = 0
+        else:
+            reminder.habit_streak_current = 0
+        await reminder_dao.mark_habit_not_today(
+            reminder.id, due_at=cycle_due_at_utc_naive,
+            preserve_snooze=getattr(reminder, "snoozed_until", None) is not None and not close_snooze,
+        )
+    if close_snooze:
+        await reminder_dao.session.commit()
+        scheduler_service.remove_snooze_job(reminder.id, cycle_due_ts=cycle_due_ts)
+    if not historical:
+        scheduler_service.remove_nagging_job(reminder.id)
 
     try:
         saved_text = f"{escape_markdown(callback.message.text)}\n\n{l10n['habit_not_today_saved']}"
@@ -861,6 +953,7 @@ async def cb_del_habit(
 @router.callback_query(HabitState.confirming_time,F.data == "habit_time_change")
 async def change_habit_time(callback: CallbackQuery,state: FSMContext,l10n: dict[str,Any]) -> None:
     await state.set_state(HabitState.waiting_for_time)
+    await _clear_markup_safe(callback.message)
     await callback.message.answer(l10n["habit_time_prompt"])
     await callback.answer()
 

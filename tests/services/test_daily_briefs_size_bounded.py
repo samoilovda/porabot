@@ -75,7 +75,7 @@ def test_evening_text_caps_completed_and_overdue_and_upcoming_independently() ->
     )
 
     # Completed: all 3 shown, no "more" line for it.
-    assert text.count("~task ") == 3
+    assert text.count("✅ task ") == 3
     # Overdue/missed: capped at 20, "and 40 more" appears.
     assert text.count("❌ task ") == 20
     assert "and 40 more" in text

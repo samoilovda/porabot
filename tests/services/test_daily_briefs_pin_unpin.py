@@ -71,7 +71,7 @@ async def test_morning_brief_merges_fluid_habits_into_one_message_and_pins_it(mo
         async def get_active_fluid_habits(self, user_id):
             return [fluid_habit]
 
-        async def get_today_pending_tasks(self, user_id, tz):
+        async def get_today_pending_tasks(self, user_id, tz, *, include_snoozed=False):
             return [pending_task]
 
         async def get_today_completed_tasks(self, user_id, tz):

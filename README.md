@@ -32,7 +32,7 @@ Recognized repeats: every day / morning / evening, weekdays, weekends, every wee
 
 - **One-time and recurring** — daily, weekly, or any `RRULE`-expressible pattern
 - **Nagging mode** — follow-up every 5 minutes, capped at a per-task repeat limit (default 3)
-- **Snooze** — 15/30 min, 1/2 hours, a day, morning/afternoon/evening/night, or a custom time; snoozing one occurrence of a recurring task keeps the series' own next occurrence and shows "snoozed until …" in the list (the confirmation also names the next scheduled repeat when it comes before the snoozed time; a snooze that lands on the next occurrence is sent once; deleting, pausing, or changing the repeat rule drops it; it survives a restart)
+- **Snooze** — 15/30 min, 1/2 hours, a day, morning/afternoon/evening/night, or a custom time; snoozing one occurrence of a recurring task keeps the series' own next occurrence and shows "snoozed until …" in the list (the confirmation also names the next scheduled repeat when it comes before the snoozed time; deleting, pausing, or changing the repeat rule drops the snooze; it survives a restart). The morning brief shows the snoozed time, and Done on the snoozed habit notification credits its original cycle. A postponed habit cycle and its next repeat can both send at the same time.
 - **Nagging counter** — each follow-up says which one it is ("2 of 3")
 - **Quiet hours** — configurable sleep window; regular reminders and the missed-task digest are deferred/suppressed, while daily briefs and habit reports still arrive on schedule but silently (no sound/vibration)
 - **Missed-task recovery** — a once-a-day digest (default 10:00) of overdue tasks with "done all" or "snooze all" buttons that open a preview of exactly the tasks the digest listed (tasks closed or edited since are skipped and counted); after downtime, undelivered reminders are caught up automatically. "Today" shows overdue tasks from the last 7 days; older ones stay under Filter → Overdue and stop counting toward the active-task limit after 30 days
@@ -60,7 +60,7 @@ Recognized repeats: every day / morning / evening, weekdays, weekends, every wee
 
 - **Four languages** — full i18n in Russian, English, Spanish, Portuguese (`bot/lexicon/ru.py`, `en.py`, `es.py`, `pt.py`); natural-language time parsing works in all four, even when a sentence mixes languages
 - **Timezone-aware** — all times stored in UTC; displayed in user's local timezone; DST transitions handled correctly
-- **Morning and evening briefs** — daily summary at configurable times
+- **Morning and evening briefs** — daily summary at configurable times, with shorter previews when needed to fit a Telegram message
 - **Per-user settings** — timezone, language, quiet hours (with a separate weekend window and a habits-can-wake-me exception), nagging limit, reports schedule
 
 ---

@@ -290,6 +290,7 @@ ES: dict[str, Any] = {
     'done_skip_next_done': '⏭ Siguiente ocurrencia omitida. Nueva hora: {time}',
     'done_skip_next_failed': '❌ No pude omitir la siguiente ocurrencia de esta tarea.',
     'done_undo_done': '↩ Se deshizo la acción de hecho. La tarea vuelve a estar activa.',
+    'done_undo_history': '↩ Se deshizo la marca de completado.',
     'task_settings_title': '⚙️ Ajustes de: {text}',
     'nagging_limit_prompt': '¿Cuántos mensajes de insistencia debo enviar para esta tarea? Envía un número de {min} a {max}. Actual: {count}.',
     'nagging_limit_invalid': '❌ Envía un número de {min} a {max}.',

@@ -136,12 +136,20 @@ async def callback_undo_delete(
 
     reminder = await reminder_dao.get_owned(reminder_id, user.id, include_pending_delete=True)
     if not reminder:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
         return await callback.answer(l10n["item_not_found"], show_alert=True)
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     if reminder.pending_delete_at is None or reminder.pending_delete_at <= now:
         # Never deleted, already restored, or the cleanup sweep in
         # delete_cleanup.py is at/past this deadline — too late to undo.
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
         return await callback.answer(l10n["undo_too_late"], show_alert=True)
 
     _reset_auto_delete(callback.message)
@@ -195,7 +203,13 @@ async def callback_undo_delete(
 @router.callback_query(F.data == "close_tasks")
 async def callback_close_tasks(callback: CallbackQuery) -> None:
     await callback.answer()
-    await callback.message.delete()
+    try:
+        await callback.message.delete()
+    except TelegramBadRequest:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
 
 
 @router.callback_query(F.data == "noop")
@@ -383,6 +397,7 @@ async def callback_recovery_snooze_all(
     # to roll back the DB while leaving earlier tasks' jobs already
     # mutated, out of sync with their now-reverted rows).
     new_time = datetime.now(pytz.UTC).replace(tzinfo=None) + timedelta(hours=1)
+    snoozed_cycles = {}
     for task in overdue:
         # A-02/A-03: for ANY recurring task (not just habit-like — see
         # reminders_snooze.py's quick-snooze handler for the same
@@ -395,6 +410,10 @@ async def callback_recovery_snooze_all(
             task.execution_time = new_time
         else:
             task.snoozed_until = new_time  # B-11
+            if _is_habit_like(task):
+                cycle_due_ts = int(to_utc_aware(task.execution_time).timestamp())
+                await reminder_dao.save_snooze_cycle(task, cycle_due_ts)
+                snoozed_cycles[task.id] = cycle_due_ts
         task.completed_for_execution_time = None
         task.last_nag_chat_id = None
         task.last_nag_message_id = None
@@ -411,7 +430,9 @@ async def callback_recovery_snooze_all(
     for task in overdue:
         try:
             if task.is_recurring:
-                scheduler_service.schedule_snooze(task.id, new_time, is_nagging=task.is_nagging)
+                scheduler_service.schedule_snooze(
+                    task.id, new_time, is_nagging=task.is_nagging, cycle_due_ts=snoozed_cycles.get(task.id),
+                )
             else:
                 scheduler_service.schedule_reminder(task.id, new_time, is_nagging=task.is_nagging)
         except Exception as e:
@@ -542,7 +563,13 @@ async def callback_show_completed(
     lines = [l10n["completed_header"]]
     for task in shown_completed:
         completed_dt = task.completed_at or task.execution_time
-        dt_str = escape_markdown_v2(format_time(completed_dt, user.timezone, user.show_utc_offset, "%d.%m %H:%M"))
+        # Inside MarkdownV2 inline code (`...`), only `\` and `` ` `` need escaping;
+        # escape_markdown_v2 would render literal backslashes (e.g. `05\.12`).
+        dt_str = (
+            format_time(completed_dt, user.timezone, user.show_utc_offset, "%d.%m %H:%M")
+            .replace("\\", "\\\\")
+            .replace("`", "\\`")
+        )
         note = preview_line(task.last_completion_note) if task.last_completion_note else None
         note_suffix = f" — {escape_markdown_v2(note)}" if note else ""
         lines.append(f"✅ `{dt_str}`: ~{escape_markdown_v2(preview_line(task.reminder_text))}~{note_suffix}")

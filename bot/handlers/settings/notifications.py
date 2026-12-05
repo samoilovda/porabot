@@ -24,6 +24,7 @@ from bot.keyboards.inline import (
     get_quiet_hours_setup_keyboard,
 )
 from bot.keyboards.reply import get_main_menu_keyboard
+from bot.utils.telegram import safe_edit_text
 
 router = Router(name="settings_notifications")
 logger = logging.getLogger(__name__)
@@ -70,8 +71,11 @@ async def callback_quiet_toggle(
     enabled = not bool(getattr(user, "quiet_hours_enabled", False))
     await user_dao.update_settings(user.id, quiet_hours_enabled=enabled)
     user.quiet_hours_enabled = enabled
-    await callback.message.edit_reply_markup(
-        reply_markup=get_quiet_hours_setup_keyboard(l10n, **_quiet_hours_kwargs(user))
+    await safe_edit_text(
+        callback.message,
+        _render_settings_text(user, l10n),
+        reply_markup=get_quiet_hours_setup_keyboard(l10n, **_quiet_hours_kwargs(user)),
+        parse_mode="Markdown",
     )
     await callback.answer()
 

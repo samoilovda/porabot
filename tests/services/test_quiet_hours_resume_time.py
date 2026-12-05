@@ -91,6 +91,14 @@ def test_dst_weekend_boundaries_in_berlin(now_local, expected_local) -> None:
     assert not is_quiet_hours(user, result.astimezone(BERLIN))
 
 
+def test_spring_forward_resumes_at_transition_when_end_is_in_gap() -> None:
+    user = _user("Europe/Berlin", quiet_hours_weekend_end="02:30")
+    now = _utc(2026, 3, 29, 0, 59)
+
+    assert is_quiet_hours(user, now.astimezone(BERLIN))
+    assert _service()._next_quiet_end_utc(user, now) == _utc(2026, 3, 29, 1)
+
+
 def test_result_is_never_quiet_for_any_start_time() -> None:
     """Property check: every half hour across two weeks resumes at a moment
     that is not quiet and is later than now."""

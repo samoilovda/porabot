@@ -63,7 +63,7 @@ async def test_morning_brief_fires_once_per_day_even_if_job_runs_late(monkeypatc
         async def get_active_fluid_habits(self, user_id):
             return []
 
-        async def get_today_pending_tasks(self, user_id, tz):
+        async def get_today_pending_tasks(self, user_id, tz, *, include_snoozed=False):
             return [task]
 
     class _FakeUserDAO:

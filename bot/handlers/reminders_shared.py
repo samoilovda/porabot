@@ -22,7 +22,7 @@ from aiogram.types import Message
 
 from bot.database.dao.errors import user_message
 from bot.database.dao.reminder import ReminderDAO
-from bot.database.models import User
+from bot.database.models import Reminder, User, is_habit_like
 from bot.keyboards.inline import (
     get_parse_confirmation_keyboard,
     get_repeat_builder_keyboard,
@@ -34,6 +34,7 @@ from bot.services.scheduler import SchedulerService
 from bot.states.reminder import ReminderWizard
 from bot.utils.markdown import escape_markdown, escape_markdown_v2
 from bot.utils.tags import extract_tags_and_priority
+from bot.utils.telegram import safe_edit_text
 from bot.utils.time_ext import format_time, next_occurrence_utc, to_utc_aware, to_utc_naive
 
 logger = logging.getLogger(__name__)
@@ -233,8 +234,11 @@ async def _apply_repeat_change(
 
 async def _render_repeat_builder(message: Message, reminder, l10n: dict[str, Any]) -> None:
     end_label = _rrule_end_label(reminder.rrule_string if reminder.is_recurring else None, l10n)
-    await message.edit_text(
-        l10n.get("repeat_builder_title", "🔁 Configure repeat:"),
+    title = l10n.get("repeat_builder_title", "🔁 Configure repeat:")
+    current = escape_markdown(_rrule_text(reminder, l10n))
+    await safe_edit_text(
+        message,
+        f"{title}\n`{current}`",
         reply_markup=get_repeat_builder_keyboard(reminder.id, l10n, end_label),
     )
 
@@ -453,6 +457,42 @@ async def ensure_draft(state: FSMContext) -> str:
     return draft_id
 
 
+def active_habit_cycle_ts(reminder: Reminder) -> Optional[int]:
+    if is_habit_like(reminder):
+        due_at = getattr(reminder, "habit_active_due_at", None) or reminder.execution_time
+        return int(to_utc_aware(due_at).timestamp())
+    return None
+
+
+def is_historical_habit_cycle(reminder: Reminder, cycle_due_ts: Optional[int]) -> bool:
+    if cycle_due_ts is None or not is_habit_like(reminder):
+        return False
+    current = active_habit_cycle_ts(reminder) if reminder.is_recurring else int(to_utc_aware(reminder.execution_time).timestamp())
+    return current is not None and cycle_due_ts < current
+
+
+def stale_one_off_snooze(reminder: Reminder, cycle_due_ts: Optional[int]) -> bool:
+    return (
+        cycle_due_ts is not None and not reminder.is_recurring
+        and cycle_due_ts != int(to_utc_aware(reminder.execution_time).timestamp())
+    )
+
+
+async def pending_snooze_matches(
+    reminder: Reminder, cycle_due_ts: Optional[int], dao: ReminderDAO, scheduler: SchedulerService,
+) -> bool:
+    if getattr(reminder, "snoozed_until", None) is None:
+        return False
+    if cycle_due_ts is None:
+        return True
+    pending_cycle = await dao.get_snooze_cycle(reminder)
+    if pending_cycle is None:
+        pending_cycle = scheduler.get_snooze_cycle_due_ts(reminder.id)
+    if pending_cycle is None:
+        pending_cycle = active_habit_cycle_ts(reminder)
+    return pending_cycle in (None, cycle_due_ts)
+
+
 def series_next_line(reminder, snoozed_utc_naive, user, l10n: dict[str, Any]) -> str:
     """MarkdownV2 line "Next scheduled repeat — DD.MM HH:MM" for a snooze of a
     RECURRING reminder whose series occurrence comes BEFORE the snoozed time
@@ -598,6 +638,11 @@ async def _save_and_show_edit(
     execution_time_raw = datetime.fromisoformat(data["execution_time"])
     execution_time = to_utc_naive(execution_time_raw)
     edit_reminder_id = data.get("edit_reminder_id")
+    is_snooze_mode = bool(data.get("is_snooze_mode", False))
+    cycle_due_ts = data.get("snooze_cycle_due_ts") if is_snooze_mode else None
+    previous_snooze_job = None
+    schedule_snooze = False
+    historical_snooze = False
     # 1: a recurrence phrase the parser detected earlier (see
     # _handle_parsed_result) — only applied when creating a brand-new
     # reminder, not when re-typing the text of an existing one; changing
@@ -622,6 +667,21 @@ async def _save_and_show_edit(
     if edit_reminder_id:
         new_reminder = await reminder_dao.get_owned(edit_reminder_id, user.id)
         if new_reminder:
+            if is_snooze_mode and getattr(new_reminder, "status", None) == "completed":
+                await state.clear()
+                await source_message.answer(l10n.get("already_done", "Already done ✅"))
+                return
+            if stale_one_off_snooze(new_reminder, cycle_due_ts):
+                await state.clear()
+                await source_message.answer(l10n["context_expired"])
+                return
+            schedule_snooze = is_snooze_mode and new_reminder.is_recurring
+            if schedule_snooze:
+                if cycle_due_ts is None:
+                    cycle_due_ts = active_habit_cycle_ts(new_reminder)
+                historical_snooze = is_historical_habit_cycle(new_reminder, cycle_due_ts)
+                if getattr(new_reminder, "snoozed_until", None) is not None:
+                    previous_snooze_job = scheduler_service.get_snooze_job(new_reminder.id)
             if new_reminder.is_recurring and new_reminder.rrule_string and not data.get("is_snooze_mode"):
                 try:
                     next_run = next_occurrence_utc(new_reminder.rrule_string, execution_time, user.timezone, execution_time - timedelta(seconds=1))
@@ -647,7 +707,6 @@ async def _save_and_show_edit(
             new_reminder.reminder_text = text
             new_reminder.tags = tags_csv
             new_reminder.priority = priority
-            is_snooze_mode = bool(data.get("is_snooze_mode", False))
             # A-02/A-03: same widening as reminders_snooze.py's quick-snooze
             # handler — ANY recurring reminder's execution_time must stay
             # untouched by a snooze (custom "own time" included here), not
@@ -667,16 +726,18 @@ async def _save_and_show_edit(
                 # B-11: a recurring "only this occurrence" snooze is shown
                 # as snoozed_until and fires on its own snz_ job below.
                 new_reminder.snoozed_until = execution_time
-            if is_snooze_mode:
+            if is_snooze_mode and not historical_snooze:
                 new_reminder.snooze_count = int(new_reminder.snooze_count or 0) + 1
                 # Same as the quick-snooze path: a postponed task must stop
                 # its repeated-signal chain (nag job removed after commit).
                 new_reminder.last_nag_chat_id = None
                 new_reminder.last_nag_message_id = None
-            elif new_reminder.is_recurring:
+            elif not is_snooze_mode and new_reminder.is_recurring:
                 new_reminder.snoozed_until = None  # editing the series drops a pending snooze
         else:
             logger.warning("Reminder %s not found during edit.", edit_reminder_id)
+            await state.clear()
+            await source_message.answer(l10n["item_not_found"])
             return
     else:
         if recurrence_rrule:
@@ -717,14 +778,14 @@ async def _save_and_show_edit(
         # untouched above (anti-drift guard), but the job itself must still
         # fire at the time the user picked — schedule from `execution_time`,
         # not the (possibly stale) DB field.
-        snoozed_until = getattr(new_reminder, "snoozed_until", None)
-        if snoozed_until is not None and snoozed_until == execution_time:
+        if schedule_snooze:
+            if cycle_due_ts is not None:
+                await reminder_dao.save_snooze_cycle(new_reminder, cycle_due_ts)
             scheduler_service.schedule_snooze(
-                new_reminder.id, to_utc_aware(execution_time), is_nagging=new_reminder.is_nagging
+                new_reminder.id, to_utc_aware(execution_time), is_nagging=new_reminder.is_nagging,
+                cycle_due_ts=cycle_due_ts,
             )
         else:
-            if edit_reminder_id and hasattr(scheduler_service, "remove_snooze_job"):
-                scheduler_service.remove_snooze_job(new_reminder.id)
             scheduler_service.schedule_reminder(
                 new_reminder.id,
                 to_utc_aware(execution_time),
@@ -762,17 +823,12 @@ async def _save_and_show_edit(
             # reconcile_jobs_with_db notices.
             try:
                 await reminder_dao.session.refresh(new_reminder)
-                if hasattr(scheduler_service, "remove_snooze_job"):
-                    scheduler_service.remove_snooze_job(new_reminder.id)
-                if getattr(new_reminder, "snoozed_until", None) is not None:
-                    scheduler_service.schedule_snooze(
-                        new_reminder.id, to_utc_aware(new_reminder.snoozed_until), is_nagging=new_reminder.is_nagging
+                if schedule_snooze:
+                    scheduler_service.restore_snooze_job(new_reminder.id, previous_snooze_job)
+                else:
+                    scheduler_service.schedule_reminder(
+                        new_reminder.id, to_utc_aware(new_reminder.execution_time), is_nagging=new_reminder.is_nagging,
                     )
-                scheduler_service.schedule_reminder(
-                    new_reminder.id,
-                    to_utc_aware(new_reminder.execution_time),
-                    is_nagging=new_reminder.is_nagging,
-                )
             except Exception as restore_e:
                 logger.error(
                     "Failed to restore prior job for reminder %s after commit failure: %s",
@@ -787,7 +843,10 @@ async def _save_and_show_edit(
         await state.clear()
         return
 
-    if edit_reminder_id and data.get("is_snooze_mode"):
+    if edit_reminder_id and not schedule_snooze and hasattr(scheduler_service, "remove_snooze_job"):
+        scheduler_service.remove_snooze_job(new_reminder.id)
+
+    if edit_reminder_id and is_snooze_mode and not historical_snooze:
         try:
             scheduler_service.remove_nagging_job(new_reminder.id)
         except Exception as e:

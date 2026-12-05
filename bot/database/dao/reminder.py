@@ -11,11 +11,13 @@ where it's set; bot/services/delete_cleanup.py hard-deletes them once the
 window elapses.
 """
 
+import json
 from datetime import datetime, timedelta
 from typing import Optional, Sequence
 
 import pytz
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select, update
+from sqlalchemy.dialects.sqlite import insert
 
 # Import BaseDAO from base module (generic CRUD operations)
 from bot.database.dao.base import BaseDAO
@@ -26,7 +28,7 @@ from bot.database.dao.errors import (
 )
 
 # Import Reminder model for type hints and query construction
-from bot.database.models import Reminder, ReminderKind, is_habit_like
+from bot.database.models import Reminder, ReminderKind, UiContext, is_habit_like
 from bot.utils.time_ext import (
     habit_cycle_grace,
     local_day_bounds_utc,
@@ -57,6 +59,39 @@ class ReminderDAO(BaseDAO[Reminder]):
 
     model = Reminder  # Class attribute - set by concrete DAO subclass
 
+    async def save_snooze_cycle(self, reminder: Reminder, cycle_due_ts: int) -> None:
+        """Persist the cycle alongside the pending snooze in the same transaction."""
+        stmt = insert(UiContext).values(
+            token=f"{reminder.id:016x}", user_id=reminder.user_id, kind="snooze",
+            payload_json=json.dumps([reminder.snoozed_until.isoformat(), cycle_due_ts]),
+            expires_at=datetime.max,
+        )
+        await self.session.execute(stmt.on_conflict_do_update(
+            index_elements=[UiContext.token],
+            set_={"user_id": stmt.excluded.user_id, "payload_json": stmt.excluded.payload_json},
+        ))
+
+    async def get_snooze_cycle(self, reminder: Reminder) -> Optional[int]:
+        snoozed_until = getattr(reminder, "snoozed_until", None)
+        if snoozed_until is None:
+            return None
+        payload = await self.session.scalar(select(UiContext.payload_json).where(
+            UiContext.token == f"{reminder.id:016x}", UiContext.user_id == reminder.user_id, UiContext.kind == "snooze",
+        ))
+        if payload is not None:
+            scheduled_at, cycle_due_ts = json.loads(payload)
+            if scheduled_at == snoozed_until.isoformat():
+                return cycle_due_ts
+        return None
+
+    async def cleanup_closed_snooze_contexts(self) -> None:
+        active_snooze = select(Reminder.id).where(
+            func.printf("%016x", Reminder.id) == UiContext.token,
+            Reminder.user_id == UiContext.user_id,
+            Reminder.snoozed_until.is_not(None),
+        ).exists()
+        await self.session.execute(delete(UiContext).where(UiContext.kind == "snooze", ~active_snooze))
+
     @staticmethod
     def _priority_order():
         """4.3: priority 1 (highest) sorts first, NULL priority sorts last,
@@ -84,8 +119,6 @@ class ReminderDAO(BaseDAO[Reminder]):
         a reminder that reached FORBIDDEN_STRIKES_LIMIT while the user was
         blocked stayed excluded from reconcile_jobs_with_db forever and
         never fired again. Returns how many reminders were revived."""
-        from sqlalchemy import update
-
         result = await self.session.execute(
             update(Reminder)
             .where(
@@ -260,7 +293,9 @@ class ReminderDAO(BaseDAO[Reminder]):
         )
         return result.scalars().all()
 
-    async def mark_done(self, reminder_id: int) -> None:
+    async def mark_done(
+        self, reminder_id: int, *, due_at: Optional[datetime] = None, preserve_snooze: bool = False,
+    ) -> None:
         """
         Mark a reminder as done.
 
@@ -270,6 +305,8 @@ class ReminderDAO(BaseDAO[Reminder]):
 
         Args:
             reminder_id: Primary key of reminder to mark as done
+            due_at: UTC-naive cycle timestamp from a fixed-habit notification, at second precision
+            preserve_snooze: Keep a pending snooze when it belongs to a different cycle
 
         Returns:
             None
@@ -296,10 +333,11 @@ class ReminderDAO(BaseDAO[Reminder]):
                 reminder.status = "pending"
                 # If execution_time has already been rolled forward by scheduler
                 # (common path after reminder firing), do not hide the next cycle.
-                if execution_time_cmp <= now_utc_naive:
-                    reminder.completed_for_execution_time = reminder.execution_time
-                else:
-                    reminder.completed_for_execution_time = None
+                if due_at is None or execution_time_cmp.replace(microsecond=0) == due_at:
+                    if execution_time_cmp <= now_utc_naive:
+                        reminder.completed_for_execution_time = reminder.execution_time
+                    else:
+                        reminder.completed_for_execution_time = None
             else:
                 reminder.status = "completed"
                 reminder.completed_for_execution_time = reminder.execution_time
@@ -310,8 +348,9 @@ class ReminderDAO(BaseDAO[Reminder]):
             reminder.last_completion_note = None
             reminder.last_nag_chat_id = None
             reminder.last_nag_message_id = None
-            reminder.snooze_count = 0
-            reminder.snoozed_until = None  # B-11: a closed cycle has nothing left to re-send
+            if not preserve_snooze:
+                reminder.snooze_count = 0
+                reminder.snoozed_until = None
 
             await self.session.flush()
 
@@ -435,7 +474,9 @@ class ReminderDAO(BaseDAO[Reminder]):
         # No usable rule: daily-shaped gap, DST-tolerant (roughly 24h ± 12h).
         return timedelta(hours=12) <= due - prev_due <= timedelta(hours=36)
 
-    async def mark_habit_not_today(self, reminder_id: int) -> None:
+    async def mark_habit_not_today(
+        self, reminder_id: int, *, due_at: Optional[datetime] = None, preserve_snooze: bool = False,
+    ) -> None:
         """
         Close the current habit cycle as unresolved ("Not today").
 
@@ -451,12 +492,15 @@ class ReminderDAO(BaseDAO[Reminder]):
                 execution_time_cmp = execution_time_cmp.astimezone(pytz.UTC).replace(tzinfo=None)
             # Same guard as mark_done: only hide the cycle that already fired,
             # otherwise we'd hide a cycle already rolled forward by the scheduler.
-            if execution_time_cmp <= now_utc_naive:
+            if execution_time_cmp <= now_utc_naive and (
+                due_at is None or execution_time_cmp.replace(microsecond=0) == due_at
+            ):
                 reminder.completed_for_execution_time = reminder.execution_time
             reminder.last_nag_chat_id = None
             reminder.last_nag_message_id = None
-            reminder.snooze_count = 0
-            reminder.snoozed_until = None
+            if not preserve_snooze:
+                reminder.snooze_count = 0
+                reminder.snoozed_until = None
             await self.session.flush()
 
     async def revert_habit_streak_completion(
@@ -497,7 +541,13 @@ class ReminderDAO(BaseDAO[Reminder]):
             await self.session.flush()
 
     async def get_today_tasks_by_status(
-        self, user_id: int, user_tz_str: str, status: str
+        self,
+        user_id: int,
+        user_tz_str: str,
+        status: str,
+        *,
+        include_snoozed: bool = False,
+        now_utc: Optional[datetime] = None,
     ) -> Sequence[Reminder]:
         """
         Fetch tasks for 'today' based on the user's local timezone.
@@ -510,6 +560,7 @@ class ReminderDAO(BaseDAO[Reminder]):
             user_id: Telegram user ID (foreign key)
             user_tz_str: User's timezone string (e.g., "Europe/Moscow")
             status: Filter by 'pending' or 'completed'
+            include_snoozed: Include pending snoozes due today for the morning brief
 
         Returns:
             Sequence[Reminder]: List of tasks for today ordered by execution time
@@ -530,7 +581,11 @@ class ReminderDAO(BaseDAO[Reminder]):
         # docstring for why the previous now_local.replace(hour=0, ...)
         # arithmetic on an already-localized datetime could shift a task
         # out of (or into) "today" on the day of a DST transition.
-        start_utc, end_utc = local_day_bounds_utc(user_tz_str)
+        start_utc, end_utc = (
+            local_day_bounds_utc(user_tz_str, now_utc=now_utc)
+            if now_utc is not None
+            else local_day_bounds_utc(user_tz_str)
+        )
 
         if status == "completed":
             # Completed list is based on completion moment, not current status,
@@ -547,6 +602,19 @@ class ReminderDAO(BaseDAO[Reminder]):
                 .order_by(Reminder.completed_at.desc())
             )
         else:
+            due_today = and_(
+                Reminder.execution_time >= start_utc,
+                Reminder.execution_time < end_utc,
+                or_(
+                    Reminder.completed_for_execution_time.is_(None),
+                    Reminder.completed_for_execution_time < Reminder.execution_time,
+                ),
+            )
+            ordering = self._priority_order()
+            if include_snoozed:
+                displayed_time = case((due_today, Reminder.execution_time), else_=Reminder.snoozed_until)
+                ordering = (ordering[0], displayed_time, ordering[2])
+                due_today = or_(due_today, and_(Reminder.snoozed_until >= start_utc, Reminder.snoozed_until < end_utc))
             stmt = (
                 select(Reminder)
                 .where(
@@ -554,21 +622,22 @@ class ReminderDAO(BaseDAO[Reminder]):
                     Reminder.is_fluid_habit.is_(False),
                     Reminder.status == status,   # Filter by status (pending/completed)
                     Reminder.pending_delete_at.is_(None),  # Hide soft-deleted (undo window)
-                    Reminder.execution_time >= start_utc,  # After midnight UTC
-                    Reminder.execution_time < end_utc,     # Before next midnight UTC
-                    # Same active-list clutter rule for daily briefs pending section.
-                    or_(
-                        Reminder.completed_for_execution_time.is_(None),
-                        Reminder.completed_for_execution_time < Reminder.execution_time,
-                    ),
+                    due_today,
                 )
-                .order_by(*self._priority_order())  # 4.3: priority first, then when task fires
+                .order_by(*ordering)
             )
 
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
-    async def get_today_pending_tasks(self, user_id: int, user_tz_str: str) -> Sequence[Reminder]:
+    async def get_today_pending_tasks(
+        self,
+        user_id: int,
+        user_tz_str: str,
+        *,
+        include_snoozed: bool = False,
+        now_utc: Optional[datetime] = None,
+    ) -> Sequence[Reminder]:
         """
         Get today's pending tasks for daily briefs.
 
@@ -584,9 +653,17 @@ class ReminderDAO(BaseDAO[Reminder]):
         Example:
             >>> pending = await dao.get_today_pending_tasks(123456, "Europe/Moscow")
         """
-        return await self.get_today_tasks_by_status(user_id, user_tz_str, "pending")
+        return await self.get_today_tasks_by_status(
+            user_id, user_tz_str, "pending", include_snoozed=include_snoozed, now_utc=now_utc
+        )
 
-    async def get_today_completed_tasks(self, user_id: int, user_tz_str: str) -> Sequence[Reminder]:
+    async def get_today_completed_tasks(
+        self,
+        user_id: int,
+        user_tz_str: str,
+        *,
+        now_utc: Optional[datetime] = None,
+    ) -> Sequence[Reminder]:
         """
         Get today's completed tasks for daily briefs.
 
@@ -602,7 +679,7 @@ class ReminderDAO(BaseDAO[Reminder]):
         Example:
             >>> completed = await dao.get_today_completed_tasks(123456, "Europe/Moscow")
         """
-        return await self.get_today_tasks_by_status(user_id, user_tz_str, "completed")
+        return await self.get_today_tasks_by_status(user_id, user_tz_str, "completed", now_utc=now_utc)
 
     async def get_recent_completed_tasks(
         self,
@@ -939,8 +1016,19 @@ class ReminderDAO(BaseDAO[Reminder]):
         Returns True when completion was newly recorded, False if already done today.
         """
         reminder = await self.get_by_id(reminder_id)
-        if not reminder or not reminder.is_fluid_habit:
+        if reminder is None:
             return False
+        return await self._mark_loaded_fluid_habit_done_today(reminder, user_tz_str) is not None
+
+    async def mark_owned_fluid_habit_done_today(self, reminder: Reminder, user_tz_str: str) -> Optional[str]:
+        """Complete a reminder loaded by get_owned, returning the local completion date."""
+        return await self._mark_loaded_fluid_habit_done_today(reminder, user_tz_str, check_owner=True)
+
+    async def _mark_loaded_fluid_habit_done_today(
+        self, reminder: Reminder, user_tz_str: str, *, check_owner: bool = False,
+    ) -> Optional[str]:
+        if not reminder.is_fluid_habit:
+            return None
 
         try:
             tz = resolve_timezone(user_tz_str)
@@ -949,10 +1037,10 @@ class ReminderDAO(BaseDAO[Reminder]):
 
         today_local = datetime.now(tz).date()
         today_str = today_local.isoformat()
-        if reminder.fluid_last_completed_date == today_str:
-            return False
-
         prev_str = reminder.fluid_last_completed_date
+        if prev_str == today_str:
+            return None
+
         new_streak = 1
         if prev_str:
             try:
@@ -962,14 +1050,35 @@ class ReminderDAO(BaseDAO[Reminder]):
             if prev_date is not None and prev_date == (today_local - timedelta(days=1)):
                 new_streak = max(0, int(reminder.fluid_streak_current or 0)) + 1
 
-        reminder.fluid_streak_current = new_streak
-        reminder.fluid_streak_best = max(new_streak, max(0, int(reminder.fluid_streak_best or 0)))
-        reminder.fluid_last_completed_date = today_str
-        reminder.completed_at = datetime.now(pytz.UTC).replace(tzinfo=None)
-        reminder.snooze_count = 0
-        reminder.snoozed_until = None
-        await self.session.flush()
-        return True
+        values = {
+            "fluid_streak_current": new_streak,
+            "fluid_streak_best": max(new_streak, max(0, int(reminder.fluid_streak_best or 0))),
+            "fluid_last_completed_date": today_str,
+            "completed_at": datetime.now(pytz.UTC).replace(tzinfo=None),
+            "snooze_count": 0,
+            "snoozed_until": None,
+        }
+        if check_owner:
+            # Recheck ownership at write time and avoid overwriting a concurrent completion.
+            result = await self.session.execute(
+                update(Reminder)
+                .where(
+                    Reminder.id == reminder.id,
+                    Reminder.user_id == reminder.user_id,
+                    Reminder.pending_delete_at.is_(None),
+                    Reminder.is_fluid_habit.is_(True),
+                    Reminder.fluid_last_completed_date == prev_str,
+                )
+                .values(**values)
+                .execution_options(synchronize_session="fetch")
+            )
+            if result.rowcount != 1:
+                return None
+        else:
+            for field, value in values.items():
+                setattr(reminder, field, value)
+            await self.session.flush()
+        return today_str
 
     async def reset_stale_fluid_streak_if_needed(self, reminder_id: int, user_tz_str: str) -> None:
         """Reset current fluid streak when user has already missed more than one day."""

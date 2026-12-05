@@ -183,3 +183,36 @@ async def test_apply_migration_leaves_fluid_habit_unmigrated_when_result_would_l
     assert [i.reminder_id for i in kept] == [1]
     assert habit.execution_time == original_execution_time  # untouched
     scheduler_service.schedule_reminder.assert_not_called()
+
+
+async def test_migration_rebases_anchor_and_next_fire_across_dst(monkeypatch) -> None:
+    from bot.services import tz_migration
+    from bot.utils.time_ext import next_occurrence_utc
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 3, 28, 12, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(tz_migration, "datetime", FixedDateTime)
+    # Both Moscow occurrences are at 09:00. Berlin changes offsets between them.
+    habit = _habit(
+        execution_time=datetime(2026, 3, 29, 6),
+        rrule_dtstart=datetime(2026, 3, 28, 6),
+        rrule_string="FREQ=DAILY;COUNT=3",
+    )
+    dao = SimpleNamespace(get_by_id=AsyncMock(return_value=habit))
+    scheduler = SimpleNamespace(schedule_reminder=MagicMock())
+    items = build_migration_plan([habit], "Europe/Moscow", "Europe/Berlin")
+
+    assert await apply_migration(items, {habit.id}, dao, scheduler, "Europe/Berlin") == (items, [])
+    assert habit.rrule_dtstart == datetime(2026, 3, 28, 8)
+    assert habit.execution_time == datetime(2026, 3, 29, 7)
+    scheduler.schedule_reminder.assert_called_once_with(
+        habit.id, datetime(2026, 3, 29, 7, tzinfo=timezone.utc), is_nagging=False
+    )
+    next_fire = next_occurrence_utc(
+        habit.rrule_string, habit.rrule_dtstart, "Europe/Berlin", habit.execution_time
+    )
+    assert next_fire == datetime(2026, 3, 30, 7)
+    assert next_occurrence_utc(habit.rrule_string, habit.rrule_dtstart, "Europe/Berlin", next_fire) is None

@@ -622,7 +622,7 @@ def is_habit_like(reminder) -> bool:
 
 
 class UiContext(Base):
-    """Short-lived, owner-scoped navigation and batch snapshots, never credentials."""
+    """Owner-scoped navigation, batch and pending snooze snapshots."""
 
     __tablename__ = "ui_contexts"
     token: Mapped[str] = mapped_column(String(16), primary_key=True)

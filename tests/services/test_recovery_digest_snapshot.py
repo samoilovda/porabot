@@ -123,6 +123,30 @@ async def test_normal_path_snoozes_everything_shown(database) -> None:
     assert sched.schedule_reminder.call_count == 2
 
 
+async def test_second_recovery_snapshot_skips_recurring_task_already_snoozed(database) -> None:
+    session, _ = database
+    user = await session.get(User, 1)
+    dao = ReminderDAO(session)
+    task = await dao.create_reminder(
+        user_id=1, text="A", execution_time=_overdue(), is_recurring=True, rrule_string="FREQ=DAILY",
+    )
+    first = await _digest(session, user, [task])
+    second = await _digest(session, user, [task])
+    scheduler = Mock()
+
+    await _press(session, f"recovery_snooze_all:{first.token}", user, scheduler)
+    snoozed_until = task.snoozed_until
+    assert snoozed_until is not None
+    scheduler.schedule_snooze.assert_called_once()
+    scheduler.reset_mock()
+
+    confirm = await _press(session, f"recovery_snooze_all:{second.token}", user, scheduler)
+
+    assert L10N["batch_skipped"].format(count=1) in confirm.message.edit_text.await_args.args[0]
+    assert task.snoozed_until == snoozed_until
+    scheduler.schedule_snooze.assert_not_called()
+
+
 async def test_done_all_uses_snapshot_not_fresh_query(database) -> None:
     session, _ = database
     user = await session.get(User, 1)

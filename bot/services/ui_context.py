@@ -55,7 +55,12 @@ def batch_fingerprint(reminder):
         "priority",
         "is_nagging",
     )
-    encoded = json.dumps({name: getattr(reminder, name) for name in fields}, sort_keys=True, default=str).encode()
+    values = {name: getattr(reminder, name) for name in fields}
+    # Keep pre-existing snapshots valid for reminders with no pending snooze.
+    snoozed_until = getattr(reminder, "snoozed_until", None)
+    if snoozed_until is not None:
+        values["snoozed_until"] = snoozed_until
+    encoded = json.dumps(values, sort_keys=True, default=str).encode()
     return hashlib.sha256(encoded).hexdigest()
 
 

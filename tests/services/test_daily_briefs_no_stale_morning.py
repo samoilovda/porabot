@@ -135,7 +135,7 @@ async def test_morning_brief_still_sent_when_evening_time_misconfigured_before_m
         async def get_active_fluid_habits(self, user_id):
             return []
 
-        async def get_today_pending_tasks(self, user_id, tz):
+        async def get_today_pending_tasks(self, user_id, tz, *, include_snoozed=False):
             return [pending_task]
 
         async def get_today_completed_tasks(self, user_id, tz):

@@ -20,7 +20,13 @@ from aiogram.types import CallbackQuery, Message
 
 from bot.database.dao.reminder import ReminderDAO
 from bot.database.models import User
-from bot.handlers.reminders_shared import series_next_line, start_draft
+from bot.handlers.reminders_shared import (
+    active_habit_cycle_ts,
+    is_historical_habit_cycle,
+    series_next_line,
+    stale_one_off_snooze,
+    start_draft,
+)
 from bot.keyboards.inline import get_snooze_keyboard, get_time_selection_keyboard
 from bot.services.scheduler import SchedulerService
 from bot.states.reminder import ReminderWizard
@@ -31,6 +37,23 @@ from bot.utils.timezone import resolve_timezone
 router = Router(name="reminders_snooze")
 logger = logging.getLogger(__name__)
 
+
+def _cycle_from_done_button(message: Message, reminder_id: int) -> int | None:
+    markup = getattr(message, "reply_markup", None)
+    if not markup:
+        return None
+    prefix = f"done_task_{reminder_id}_"
+    for row in markup.inline_keyboard:
+        for button in row:
+            data = button.callback_data or ""
+            if data.startswith(prefix):
+                try:
+                    timestamp = int(data[len(prefix):].split("::", 1)[0].split("_", 1)[0])
+                    datetime.fromtimestamp(timestamp, pytz.UTC)
+                except (ValueError, OverflowError, OSError):
+                    continue
+                return timestamp
+    return None
 
 
 @router.callback_query(F.data.startswith("snooze_show_"))
@@ -54,14 +77,23 @@ async def callback_snooze_act(
         if len(parts) < 4:
             raise ValueError("Too few parts in callback data")
         reminder_id = int(parts[2])
-        action = parts[3]
-    except (IndexError, ValueError) as e:
+        action, separator, cycle = parts[3].partition("_")
+        cycle_due_ts = int(cycle) if separator else None
+        if cycle_due_ts is not None:
+            datetime.fromtimestamp(cycle_due_ts, pytz.UTC)
+    except (IndexError, ValueError, OverflowError, OSError) as e:
         logger.error("Malformed snooze callback data %r: %s", callback.data, e)
         return await callback.answer(l10n["invalid_action"], show_alert=True)
 
     reminder = await reminder_dao.get_owned(reminder_id, user.id)
     if not reminder:
         return await callback.answer(l10n["task_not_found"], show_alert=True)
+    if cycle_due_ts is None:
+        cycle_due_ts = _cycle_from_done_button(callback.message, reminder_id)
+    if stale_one_off_snooze(reminder, cycle_due_ts):
+        return await callback.answer(l10n["context_expired"], show_alert=True)
+    if cycle_due_ts is None and getattr(reminder, "is_recurring", False):
+        cycle_due_ts = active_habit_cycle_ts(reminder)
 
     if action == "custom":
         await state.set_state(ReminderWizard.choosing_time)
@@ -72,6 +104,7 @@ async def callback_snooze_act(
             tags=reminder.tags,
             priority=reminder.priority,
             is_snooze_mode=True,
+            snooze_cycle_due_ts=cycle_due_ts,
         )
         await callback.message.edit_text(
             l10n["ask_time"].format(text=escape_markdown(reminder.reminder_text)),
@@ -100,6 +133,10 @@ async def callback_snooze_act(
         return
 
     new_time_utc_naive = to_utc_naive(new_time)
+    historical = is_historical_habit_cycle(reminder, cycle_due_ts)
+    previous_snooze_job = None
+    if reminder.is_recurring and getattr(reminder, "snoozed_until", None) is not None:
+        previous_snooze_job = scheduler_service.get_snooze_job(reminder.id)
 
     # A-02/A-03: for ANY recurring reminder (not just habit-like — that
     # restriction was the actual bug), we must NOT overwrite
@@ -120,13 +157,17 @@ async def callback_snooze_act(
         # own next occurrence still fires.
         reminder.snoozed_until = new_time_utc_naive
 
-    reminder.last_nag_chat_id = None
-    reminder.last_nag_message_id = None
-    reminder.snooze_count = int(reminder.snooze_count or 0) + 1
+    if not historical:
+        reminder.last_nag_chat_id = None
+        reminder.last_nag_message_id = None
+        reminder.snooze_count = int(reminder.snooze_count or 0) + 1
     try:
         if reminder.is_recurring:
+            if cycle_due_ts is not None:
+                await reminder_dao.save_snooze_cycle(reminder, cycle_due_ts)
             scheduler_service.schedule_snooze(
-                reminder.id, to_utc_aware(new_time_utc_naive), is_nagging=reminder.is_nagging
+                reminder.id, to_utc_aware(new_time_utc_naive), is_nagging=reminder.is_nagging,
+                cycle_due_ts=cycle_due_ts,
             )
         else:
             scheduler_service.schedule_reminder(
@@ -134,7 +175,6 @@ async def callback_snooze_act(
                 to_utc_aware(new_time_utc_naive),
                 is_nagging=reminder.is_nagging,
             )
-        scheduler_service.remove_nagging_job(reminder.id)
     except Exception:
         await reminder_dao.session.rollback()
         await callback.answer(l10n.get("schedule_error", "❌ Failed to schedule. Please try again."), show_alert=True)
@@ -156,7 +196,7 @@ async def callback_snooze_act(
             # above), reverted to its pre-snooze value otherwise.
             await reminder_dao.session.refresh(reminder)
             if reminder.is_recurring:
-                scheduler_service.remove_snooze_job(reminder.id)
+                scheduler_service.restore_snooze_job(reminder.id, previous_snooze_job)
             else:
                 scheduler_service.schedule_reminder(
                     reminder.id, to_utc_aware(reminder.execution_time), is_nagging=reminder.is_nagging
@@ -170,7 +210,10 @@ async def callback_snooze_act(
         await callback.answer(l10n.get("schedule_error", "❌ Failed to schedule. Please try again."), show_alert=True)
         return
 
-    if reminder.snooze_count <= 1:
+    if not historical:
+        scheduler_service.remove_nagging_job(reminder.id)
+
+    if historical or reminder.snooze_count <= 1:
         friendly_time = format_time(new_time_utc_naive, user.timezone, user.show_utc_offset, "%d.%m %H:%M")
         snoozed_line = l10n["snoozed_until"].format(time=escape_markdown_v2(friendly_time))
         series_line = series_next_line(reminder, new_time_utc_naive if reminder.is_recurring else None, user, l10n)

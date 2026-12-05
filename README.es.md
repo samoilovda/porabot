@@ -32,7 +32,7 @@ Repeticiones reconocidas: cada día / mañana / noche, días laborables, fines d
 
 - **Únicos y recurrentes** — diario, semanal o cualquier patrón expresable con `RRULE`
 - **Modo nagging** — recordatorio cada 5 minutos, limitado por un máximo configurable por tarea (por defecto 3)
-- **Posponer** — 15/30 min, 1/2 horas, un día, mañana/tarde/noche o una hora propia; posponer una ocurrencia de una tarea recurrente no cancela la siguiente de la serie y se muestra como «pospuesto hasta …»
+- **Posponer** — 15/30 min, 1/2 horas, un día, mañana/tarde/noche o una hora propia; posponer una ocurrencia de una tarea recurrente no cancela la siguiente de la serie y se muestra como «pospuesto hasta …». El resumen matutino muestra la hora aplazada y «Hecho» en la notificación aplazada de un hábito marca su ciclo original. Un ciclo aplazado y la siguiente repetición de un hábito pueden generar avisos al mismo tiempo.
 - **Contador de nagging** — cada recordatorio repetido indica su número («2 de 3»)
 - **Horas silenciosas** — ventana configurable: los recordatorios normales y el resumen de tareas perdidas se posponen/suprimen, mientras que los resúmenes diarios y los informes de hábitos siguen llegando a su hora, solo que en silencio
 - **Recuperación de tareas perdidas** — un resumen diario (por defecto a las 10:00) de tareas vencidas con «completar todo» o «posponer todo»; tras una caída, los recordatorios no entregados se envían automáticamente. «Hoy» muestra vencidas de los últimos 7 días; las más antiguas siguen en Filtro → Vencidas y tras 30 días dejan de contar para el límite

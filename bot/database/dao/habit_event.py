@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Optional, Sequence
 
 import pytz
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
 from bot.database.dao.base import BaseDAO
@@ -32,13 +32,15 @@ class HabitEventDAO(BaseDAO[HabitEvent]):
         source: str,
         due_at_utc_naive: Optional[datetime] = None,
         local_date: Optional[str] = None,
+        replace_automatic_miss: bool = False,
     ) -> bool:
         """Record the outcome of one habit cycle.
 
         Idempotent per (reminder_id, cycle_key): if a row already exists for
         this cycle it is left untouched and this returns False. An explicit
         user mark always wins over a later auto-skip because it is recorded
-        first.
+        first. A Done button for a past cycle may replace an automatic miss
+        that was recorded while its notification was snoozed.
         """
         if due_at_utc_naive is not None:
             if due_at_utc_naive.tzinfo is not None:
@@ -55,6 +57,20 @@ class HabitEventDAO(BaseDAO[HabitEvent]):
                 raise ValueError("local_date is required when due_at_utc_naive is not provided")
             cycle_key = cycle_key_for_fluid(local_date)
             resolved_local_date = local_date
+
+        if replace_automatic_miss:
+            result = await self.session.execute(
+                update(HabitEvent)
+                .where(
+                    HabitEvent.reminder_id == reminder.id,
+                    HabitEvent.cycle_key == cycle_key,
+                    HabitEvent.outcome == "missed",
+                    HabitEvent.source == "auto",
+                )
+                .values(outcome=outcome, source=source)
+            )
+            if result.rowcount == 1:
+                return True
 
         if await self.has_event_for_cycle(reminder.id, cycle_key):
             return False

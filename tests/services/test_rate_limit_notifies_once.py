@@ -3,7 +3,7 @@ period, not one reply per dropped update."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, Message, Update
 
 from bot.middlewares.rate_limit import RateLimitMiddleware
 
@@ -42,17 +42,29 @@ async def test_notice_repeats_after_the_window_drains() -> None:
     assert msg.answer.await_count == 2
 
 
-async def test_dropped_callbacks_are_always_answered() -> None:
+async def test_dropped_callbacks_get_one_notice_per_window() -> None:
     mw = RateLimitMiddleware(max_updates=1, window_seconds=60)
     cb = MagicMock(spec=CallbackQuery)
     cb.answer = AsyncMock()
+    update = MagicMock(spec=Update, message=None, callback_query=cb)
     clock = [1000.0]
-    await _flood(mw, cb, 4, clock)
-    # 3 dropped callbacks: first with the notice, the rest silently — but
-    # every one answered so the button spinner stops.
-    assert cb.answer.await_count == 3
-    assert cb.answer.await_args_list[0].args
-    assert not cb.answer.await_args_list[-1].args
+    handler = await _flood(mw, update, 4, clock)
+    assert handler.await_count == 1
+    assert cb.answer.await_count == 1
+    assert cb.answer.await_args.args
+
+    clock[0] = 1060.0
+    with patch("bot.middlewares.rate_limit.time.monotonic", return_value=clock[0]):
+        mw.cleanup_expired()
+    handler = await _flood(mw, update, 2, clock)
+    handler.assert_not_awaited()
+    assert cb.answer.await_count == 1
+
+    clock[0] = 1061.0
+    handler = await _flood(mw, update, 4, clock)
+    assert handler.await_count == 1
+    assert cb.answer.await_count == 2
+    assert cb.answer.await_args.args
 
 
 async def test_cleanup_drops_expired_notice_marks() -> None:

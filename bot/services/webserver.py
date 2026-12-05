@@ -22,7 +22,9 @@ from pathlib import Path
 from typing import Optional
 
 import pytz
-from aiohttp import web
+from aiohttp import hdrs, web
+from aiohttp.abc import AbstractAccessLogger
+from aiohttp.web_log import AccessLogger
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from bot.database.dao.habit_event import HabitEventDAO
@@ -50,8 +52,25 @@ BOT_TOKEN_KEY: web.AppKey[str] = web.AppKey("bot_token", str)
 TRUSTED_PROXY_KEY: web.AppKey[bool] = web.AppKey("trusted_proxy", bool)
 
 _WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp"
+_MINIAPP_API_PREFIX = "/api/miniapp/"
+_MINIAPP_INIT_DATA_HEADER = "X-Telegram-Init-Data"
 _MINIAPP_HEATMAP_DEFAULT_DAYS = 90
 _MINIAPP_HEATMAP_MAX_DAYS = 365
+
+
+class _CalendarAccessLogger(AbstractAccessLogger):
+    def __init__(self, logger: logging.Logger, log_format: str) -> None:
+        super().__init__(logger, log_format)
+        self._default = AccessLogger(logger, log_format)
+        self._calendar = AccessLogger(logger, '%a %t "/ics/[redacted].ics" %s %b')
+
+    @property
+    def enabled(self) -> bool:
+        return self._default.enabled
+
+    def log(self, request: web.BaseRequest | None, response: web.StreamResponse, time: float) -> None:
+        access_log = self._calendar if request is not None and request.path.startswith("/ics/") else self._default
+        access_log.log(request, response, time)
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +85,7 @@ _MINIAPP_HEATMAP_MAX_DAYS = 365
 # that have gone quiet, not just trims their deque — a version of this
 # exact mechanism that only trimmed and never dropped leaked memory forever
 # and was fixed once already for the Telegram-update rate limiter.
-_RATE_LIMITED_PREFIXES = ("/ics/", "/api/miniapp/")
+_RATE_LIMITED_PREFIXES = ("/ics/", _MINIAPP_API_PREFIX)
 
 
 class HttpRateLimiter:
@@ -193,6 +212,19 @@ def _make_static_handler(filename: str, content_type: str):
 # 4.6: Mini App — JSON API, authenticated via Telegram initData
 # ---------------------------------------------------------------------------
 
+async def _set_miniapp_cache_headers(request: web.Request, response: web.StreamResponse) -> None:
+    if not request.path.startswith(_MINIAPP_API_PREFIX):
+        return
+    response.headers[hdrs.CACHE_CONTROL] = "no-store"
+    vary_fields = {
+        field.strip().lower()
+        for value in response.headers.getall(hdrs.VARY, [])
+        for field in value.split(",")
+    }
+    if "*" not in vary_fields and _MINIAPP_INIT_DATA_HEADER.lower() not in vary_fields:
+        response.headers.add(hdrs.VARY, _MINIAPP_INIT_DATA_HEADER)
+
+
 async def _authenticate_miniapp_request(request: web.Request, bot_token: str) -> Optional[int]:
     """Return the validated Telegram user id for this request, or None.
 
@@ -201,7 +233,7 @@ async def _authenticate_miniapp_request(request: web.Request, bot_token: str) ->
     query string or a request body, only the id embedded in initData whose
     HMAC signature checks out against the bot's own token.
     """
-    init_data = request.headers.get("X-Telegram-Init-Data", "")
+    init_data = request.headers.get(_MINIAPP_INIT_DATA_HEADER, "")
     validated = validate_init_data(init_data, bot_token)
     if validated is None:
         return None
@@ -292,6 +324,7 @@ def create_app(session_pool, bot_token: str = "", trusted_proxy: bool = False) -
     same "off unless a human explicitly configured it" spirit as
     config.WEB_SERVER_ENABLED itself."""
     app = web.Application(middlewares=[_http_rate_limit_middleware])
+    app.on_response_prepare.append(_set_miniapp_cache_headers)
     app[SESSION_POOL_KEY] = session_pool
     app[BOT_TOKEN_KEY] = bot_token
     app[TRUSTED_PROXY_KEY] = trusted_proxy
@@ -313,7 +346,7 @@ def create_app(session_pool, bot_token: str = "", trusted_proxy: bool = False) -
 async def start_web_server(app: web.Application, host: str, port: int) -> web.AppRunner:
     """Start serving *app* and return the AppRunner so the caller can
     `await runner.cleanup()` on shutdown."""
-    runner = web.AppRunner(app)
+    runner = web.AppRunner(app, access_log_class=_CalendarAccessLogger)
     await runner.setup()
     site = web.TCPSite(runner, host, port)
     await site.start()

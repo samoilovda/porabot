@@ -600,25 +600,20 @@ async def cb_fluid_done(
         await callback.answer(l10n["invalid_action"], show_alert=True)
         return
 
-    if not await reminder_dao.get_owned(reminder_id, user.id):
+    reminder = await reminder_dao.get_owned(reminder_id, user.id)
+    if reminder is None:
         await callback.answer(l10n["item_not_found"], show_alert=True)
         return
 
-    done = await reminder_dao.mark_fluid_habit_done_today(reminder_id, user.timezone)
-    if done:
-        reminder = await reminder_dao.get_by_id(reminder_id)
-        if reminder:
-            try:
-                tz = resolve_timezone(user.timezone)
-            except Exception:
-                tz = pytz.UTC
-            await habit_event_dao.record(
-                reminder=reminder,
-                user_tz=user.timezone,
-                outcome="done",
-                source="button",
-                local_date=datetime.now(tz).date().isoformat(),
-            )
+    local_date = await reminder_dao.mark_owned_fluid_habit_done_today(reminder, user.timezone)
+    if local_date is not None:
+        await habit_event_dao.record(
+            reminder=reminder,
+            user_tz=user.timezone,
+            outcome="done",
+            source="button",
+            local_date=local_date,
+        )
         await callback.answer(l10n.get("fluid_done_saved", "✅ Marked as done for today."))
     else:
         await callback.answer(l10n.get("already_done", "Already done ✅"))

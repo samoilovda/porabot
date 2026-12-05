@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Sequence
 
 import pytz
-from sqlalchemy import and_, case, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 
 # Import BaseDAO from base module (generic CRUD operations)
@@ -119,8 +119,6 @@ class ReminderDAO(BaseDAO[Reminder]):
         a reminder that reached FORBIDDEN_STRIKES_LIMIT while the user was
         blocked stayed excluded from reconcile_jobs_with_db forever and
         never fired again. Returns how many reminders were revived."""
-        from sqlalchemy import update
-
         result = await self.session.execute(
             update(Reminder)
             .where(
@@ -995,8 +993,19 @@ class ReminderDAO(BaseDAO[Reminder]):
         Returns True when completion was newly recorded, False if already done today.
         """
         reminder = await self.get_by_id(reminder_id)
-        if not reminder or not reminder.is_fluid_habit:
+        if reminder is None:
             return False
+        return await self._mark_loaded_fluid_habit_done_today(reminder, user_tz_str) is not None
+
+    async def mark_owned_fluid_habit_done_today(self, reminder: Reminder, user_tz_str: str) -> Optional[str]:
+        """Complete a reminder loaded by get_owned, returning the local completion date."""
+        return await self._mark_loaded_fluid_habit_done_today(reminder, user_tz_str, check_owner=True)
+
+    async def _mark_loaded_fluid_habit_done_today(
+        self, reminder: Reminder, user_tz_str: str, *, check_owner: bool = False,
+    ) -> Optional[str]:
+        if not reminder.is_fluid_habit:
+            return None
 
         try:
             tz = resolve_timezone(user_tz_str)
@@ -1005,10 +1014,10 @@ class ReminderDAO(BaseDAO[Reminder]):
 
         today_local = datetime.now(tz).date()
         today_str = today_local.isoformat()
-        if reminder.fluid_last_completed_date == today_str:
-            return False
-
         prev_str = reminder.fluid_last_completed_date
+        if prev_str == today_str:
+            return None
+
         new_streak = 1
         if prev_str:
             try:
@@ -1018,14 +1027,35 @@ class ReminderDAO(BaseDAO[Reminder]):
             if prev_date is not None and prev_date == (today_local - timedelta(days=1)):
                 new_streak = max(0, int(reminder.fluid_streak_current or 0)) + 1
 
-        reminder.fluid_streak_current = new_streak
-        reminder.fluid_streak_best = max(new_streak, max(0, int(reminder.fluid_streak_best or 0)))
-        reminder.fluid_last_completed_date = today_str
-        reminder.completed_at = datetime.now(pytz.UTC).replace(tzinfo=None)
-        reminder.snooze_count = 0
-        reminder.snoozed_until = None
-        await self.session.flush()
-        return True
+        values = {
+            "fluid_streak_current": new_streak,
+            "fluid_streak_best": max(new_streak, max(0, int(reminder.fluid_streak_best or 0))),
+            "fluid_last_completed_date": today_str,
+            "completed_at": datetime.now(pytz.UTC).replace(tzinfo=None),
+            "snooze_count": 0,
+            "snoozed_until": None,
+        }
+        if check_owner:
+            # Recheck ownership at write time and avoid overwriting a concurrent completion.
+            result = await self.session.execute(
+                update(Reminder)
+                .where(
+                    Reminder.id == reminder.id,
+                    Reminder.user_id == reminder.user_id,
+                    Reminder.pending_delete_at.is_(None),
+                    Reminder.is_fluid_habit.is_(True),
+                    Reminder.fluid_last_completed_date == prev_str,
+                )
+                .values(**values)
+                .execution_options(synchronize_session="fetch")
+            )
+            if result.rowcount != 1:
+                return None
+        else:
+            for field, value in values.items():
+                setattr(reminder, field, value)
+            await self.session.flush()
+        return today_str
 
     async def reset_stale_fluid_streak_if_needed(self, reminder_id: int, user_tz_str: str) -> None:
         """Reset current fluid streak when user has already missed more than one day."""

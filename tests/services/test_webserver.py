@@ -4,12 +4,15 @@ test client (aiohttp.test_utils) rather than hand-rolled HTTP mocking."""
 import hashlib
 import hmac
 import json
+import logging
 import time
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
 
 import pytest
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from bot.database import models  # noqa: F401
@@ -17,7 +20,7 @@ from bot.database.dao.reminder import ReminderDAO
 from bot.database.dao.user import UserDAO
 from bot.database.engine import Base
 from bot.database.models import User
-from bot.services.webserver import create_app
+from bot.services.webserver import HTTP_RATE_LIMITER_KEY, HttpRateLimiter, create_app, start_web_server
 
 BOT_TOKEN = "123456:AAFake-Bot-Token-For-Tests"
 
@@ -64,6 +67,30 @@ async def test_ics_feed_unknown_token_returns_404(client) -> None:
     assert resp.status == 404
 
 
+async def test_calendar_access_log_masks_request_target(caplog) -> None:
+    with patch("bot.services.webserver.web.TCPSite") as site:
+        site.return_value.start = AsyncMock()
+        runner = await start_web_server(create_app(None), "127.0.0.1", 0)
+    try:
+        access_logger = runner.server().access_logger
+        with caplog.at_level(logging.INFO, logger="aiohttp.access"):
+            for path in ("/ics/calendar-secret.ics?copy=calendar-secret", "/%69cs/calendar-secret.ics"):
+                access_logger.log(
+                    make_mocked_request("GET", path, headers={"Referer": path}),
+                    web.Response(status=404),
+                    0.01,
+                )
+            access_logger.log(make_mocked_request("GET", "/healthz"), web.Response(), 0.01)
+
+        *calendar_logs, health_log = [record for record in caplog.records if record.name == "aiohttp.access"]
+        assert len(calendar_logs) == 2
+        assert all("/ics/[redacted].ics" in record.getMessage() for record in calendar_logs)
+        assert all("calendar-secret" not in str(vars(record)) for record in calendar_logs)
+        assert "GET /healthz HTTP/1.1" in health_log.getMessage()
+    finally:
+        await runner.cleanup()
+
+
 async def test_ics_feed_valid_token_returns_calendar(session_pool, client) -> None:
     async with session_pool() as session:
         session.add(User(id=1, username="u", timezone="UTC"))
@@ -103,6 +130,43 @@ async def test_ics_feed_regenerated_token_invalidates_old_link(session_pool, cli
 # ---------------------------------------------------------------------------
 # 4.6: Mini App static frontend + JSON API
 # ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("method", "path", "init_data", "limit", "status"),
+    [
+        ("GET", "/api/miniapp/scores", True, 30, 200),
+        ("HEAD", "/api/miniapp/scores", True, 30, 200),
+        ("GET", "/api/miniapp/profile", False, 30, 401),
+        ("GET", "/api/miniapp/heatmap", True, 30, 404),
+        ("GET", "/api/miniapp/missing", True, 30, 404),
+        ("GET", "/api/miniapp/scores", True, 0, 429),
+        ("GET", "/healthz", False, 30, 200),
+    ],
+)
+async def test_miniapp_cache_headers(session_pool, method, path, init_data, limit, status) -> None:
+    app = create_app(session_pool, bot_token=BOT_TOKEN)
+    app[HTTP_RATE_LIMITER_KEY] = HttpRateLimiter(max_requests=limit)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        headers = {"X-Telegram-Init-Data": _signed_init_data(1)} if init_data else {}
+        request = make_mocked_request(method, path, headers=headers, app=app)
+        try:
+            response = await runner.server.request_handler(request)
+        except web.HTTPException as error:
+            response = error
+        await response.prepare(request)
+
+        assert response.status == status
+        if path.startswith("/api/miniapp/"):
+            assert response.headers["Cache-Control"] == "no-store"
+            assert "X-Telegram-Init-Data" in ",".join(response.headers.getall("Vary", []))
+        else:
+            assert "Cache-Control" not in response.headers
+            assert "Vary" not in response.headers
+    finally:
+        await runner.cleanup()
+
 
 async def test_miniapp_index_serves_html(client) -> None:
     resp = await client.get("/miniapp")

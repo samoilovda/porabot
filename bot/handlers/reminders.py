@@ -10,6 +10,8 @@ All handlers receive dependencies via DatabaseMiddleware injection:
 
 Module family (in the order their sub-routers are included below — this
 order matters, see the comment on `router` further down):
+  reminders_quick_reply.py — "+" / "+30" text replies to a fired
+                              reminder (done / snooze); included first.
   reminders_shared.py      — constants, module-level state, and helper
                               functions used across the other five modules
                               (and, for a few names, by bot/handlers/
@@ -40,6 +42,7 @@ from aiogram import Router
 
 import bot.handlers.reminders_completion as reminders_completion
 import bot.handlers.reminders_listing as reminders_listing
+import bot.handlers.reminders_quick_reply as reminders_quick_reply
 import bot.handlers.reminders_repeat as reminders_repeat
 import bot.handlers.reminders_shared as reminders_shared
 import bot.handlers.reminders_snooze as reminders_snooze
@@ -172,6 +175,10 @@ if getattr(reminders_shared, "_composed_reminders_router", None) is not None:
     router = reminders_shared._composed_reminders_router
 else:
     router = Router(name="reminders")
+    # Quick replies ("+", "+30") first: they must be seen before the
+    # wizard's free-text catch-all turns them into a new task. The handler
+    # raises SkipHandler when there is no reminder to apply them to.
+    router.include_router(reminders_quick_reply.router)
     router.include_router(reminders_wizard.router)
     router.include_router(reminders_repeat.router)
     router.include_router(reminders_listing.router)

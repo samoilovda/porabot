@@ -119,6 +119,31 @@ def _parse_job_id(job_id: str) -> Optional[tuple[str, int]]:
     return None
 
 
+def _remember_last_reminder(user, sent_message, keyboard, sent_at_utc_naive: datetime) -> None:
+    """Record the notification just delivered on the user row, so a quick
+    text reply ("+", "+30") sent from the phone's notification without
+    quoting it can still find the task (see bot/handlers/reminders_quick_reply.py).
+    Stores the Done button's own callback_data rather than re-deriving the
+    reminder id and cycle later."""
+    if user is None or sent_message is None or keyboard is None:
+        return
+    rows = getattr(keyboard, "inline_keyboard", None) or []
+    done_data = next(
+        (
+            button.callback_data
+            for row in rows
+            for button in row
+            if (button.callback_data or "").startswith("done_task_")
+        ),
+        None,
+    )
+    if done_data is None:
+        return
+    user.last_reminder_message_id = int(sent_message.message_id)
+    user.last_reminder_sent_at = sent_at_utc_naive
+    user.last_reminder_done_data = done_data
+
+
 async def execute_reminder_job(
     reminder_id: int, is_nagging_execution: bool = False, is_snooze_execution: bool = False,
     *, cycle_due_ts: Optional[int] = None, snooze_origin: bool = False,
@@ -972,13 +997,15 @@ class SchedulerService:
                     snooze_origin=is_snooze_execution or snooze_origin,
                 )
                 if historical:
-                    _, send_outcome, retry_after_seconds = await self._send_telegram_message(
+                    sent_message, send_outcome, retry_after_seconds = await self._send_telegram_message(
                         reminder.user_id, reminder.reminder_text, l10n, keyboard,
                     )
                 else:
-                    send_outcome, retry_after_seconds = await self._send_or_replace_nag_message(
+                    send_outcome, retry_after_seconds, sent_message = await self._send_or_replace_nag_message(
                         reminder=reminder, l10n=l10n, keyboard=keyboard, is_nagging_execution=is_nagging_execution,
                     )
+                if send_outcome == "ok":
+                    _remember_last_reminder(user, sent_message, keyboard, now_utc_naive)
                 # Only a confirmed "user blocked the bot" counts toward the
                 # strike limit. A transient network/bad-request error must
                 # NOT reset an existing streak of forbidden strikes — a user
@@ -1213,7 +1240,8 @@ class SchedulerService:
     ) -> tuple[str, Optional[int]]:
         """For nagging reminders, keep only one active reminder message visible.
 
-        Returns (outcome, retry_after_seconds) — see _send_telegram_message.
+        Returns (outcome, retry_after_seconds, sent_message) — see
+        _send_telegram_message.
         """
         if (
             is_nagging_execution
@@ -1241,10 +1269,10 @@ class SchedulerService:
 
         if not reminder.is_nagging:
             self._clear_nag_tracking(reminder)
-            return outcome, retry_after
+            return outcome, retry_after, sent_message
 
         if sent_message is not None:
             reminder.last_nag_chat_id = int(sent_message.chat.id)
             reminder.last_nag_message_id = int(sent_message.message_id)
 
-        return outcome, retry_after
+        return outcome, retry_after, sent_message

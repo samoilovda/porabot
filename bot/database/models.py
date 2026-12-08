@@ -126,6 +126,16 @@ class User(Base):
     # None means nothing of ours is currently pinned.
     pinned_brief_message_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
+    # The most recent reminder notification delivered to this user, so a
+    # short text reply ("+", "готово", "+30") sent from the phone's
+    # notification without quoting that message still knows which task it
+    # is about. done_data is that notification's own Done button
+    # callback_data (reminder id + cycle), reused verbatim by the quick
+    # reply handler. All three are cleared once a quick reply consumes them.
+    last_reminder_message_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    last_reminder_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_reminder_done_data: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
     # Custom Daily Briefs Settings
     briefs_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     morning_brief_time: Mapped[str] = mapped_column(String, default="09:00", server_default="09:00")

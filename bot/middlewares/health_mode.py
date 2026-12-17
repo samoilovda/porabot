@@ -11,9 +11,11 @@ import time
 from aiogram import BaseMiddleware
 
 from bot.services.health_access import is_health_owner
-from bot.states.health import is_health_state
+from bot.states.health import HealthDiary, is_health_state
 
 IDLE_TIMEOUT_SECONDS = 30 * 60
+# Between sets of a long workout there is more silence.
+TRAINING_TIMEOUT_SECONDS = 2 * 60 * 60
 LAST_USED_KEY = "health_used_at"
 
 
@@ -27,7 +29,9 @@ class HealthModeMiddleware(BaseMiddleware):
             state = data["state"]
             user = data.get("event_from_user")
             used_at = (await state.get_data()).get(LAST_USED_KEY, 0)
-            if not is_health_owner(getattr(user, "id", None)) or time.time() - used_at > IDLE_TIMEOUT_SECONDS:
+            training = data["raw_state"] == HealthDiary.training.state
+            timeout = TRAINING_TIMEOUT_SECONDS if training else IDLE_TIMEOUT_SECONDS
+            if not is_health_owner(getattr(user, "id", None)) or time.time() - used_at > timeout:
                 await state.clear()
                 data["raw_state"] = None
             else:

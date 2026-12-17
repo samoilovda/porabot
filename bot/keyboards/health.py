@@ -1,11 +1,11 @@
 """Inline keyboards of the owner's health diary. Callback data: hd:<action>[:args]."""
 
 from datetime import date, timedelta
-from typing import Any, Sequence
+from typing import Any, Optional, Sequence
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from bot.database.models import HealthEntry
+from bot.database.models import HealthEntry, HealthProduct, HealthProgramPart, HealthWorkout, HealthWorkoutItem
 from bot.services.health_parser import KINDS
 
 PAGE_SIZE = 8
@@ -21,10 +21,10 @@ def _home(l10n: dict[str, Any]) -> list[InlineKeyboardButton]:
 
 def home_keyboard(l10n: dict[str, Any], *, writing: bool) -> InlineKeyboardMarkup:
     rows = [
-        [_b(l10n["health_btn_water"], "hd:water")],
+        [_b(l10n["health_btn_water"], "hd:water"), _b(l10n["health_btn_food"], "hd:food")],
         [_b(l10n["health_btn_bed"], "hd:bed"), _b(l10n["health_btn_up"], "hd:up")],
         [_b(l10n["health_btn_day"], "hd:day"), _b(l10n["health_btn_week"], "hd:week")],
-        [_b(l10n["health_btn_exercises"], "hd:ex"), _b(l10n["health_btn_reminders"], "hd:habits")],
+        [_b(l10n["health_btn_gym"], "hd:gym"), _b(l10n["health_btn_reminders"], "hd:habits")],
         [_b(l10n["health_btn_undo_last"], "hd:undolast")],
         [_b(l10n["health_btn_close"], "hd:close") if writing else _b(l10n["health_btn_write"], "hd:write")],
     ]
@@ -144,3 +144,61 @@ def habit_texts(l10n: dict[str, Any]) -> dict[str, str]:
 
 def home_only_keyboard(l10n: dict[str, Any]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[_home(l10n)])
+
+
+# --- training and meal plan ---------------------------------------------------
+
+def gym_back_row(l10n: dict[str, Any]) -> list[InlineKeyboardButton]:
+    return [_b(l10n["health_btn_gym_back"], "hd:g:go")]
+
+
+def gym_menu_keyboard(
+    parts: Sequence[HealthProgramPart], workout: Optional[HealthWorkout], l10n: dict[str, Any]
+) -> InlineKeyboardMarkup:
+    rows = [gym_back_row(l10n)] if workout else []
+    rows += [[_b(f"▶️ {p.title}", f"hd:g:start:{p.id}"), _b("✏️", f"hd:ed:{p.id}")] for p in parts]
+    rows += [[_b(l10n["health_btn_exercises"], "hd:ex")], _home(l10n)]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def gym_item_keyboard(item: HealthWorkoutItem, l10n: dict[str, Any], *, can_repeat: bool) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if can_repeat:
+        rows.append([_b(l10n["health_btn_gym_same"], f"hd:g:same:{item.id}")])
+    if item.entry is None:
+        rows.append([
+            _b(l10n["health_btn_gym_later"], f"hd:g:later:{item.id}"),
+            _b(l10n["health_btn_gym_skip"], f"hd:g:skip:{item.id}"),
+        ])
+    else:
+        rows.append([
+            _b(l10n["health_btn_gym_drop"], f"hd:g:drop:{item.id}"),
+            _b(l10n["health_btn_gym_next"], f"hd:g:next:{item.id}"),
+        ])
+    rows.append([_b(l10n["health_btn_gym_list"], "hd:g:list"), *_home(l10n)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def gym_list_keyboard(workout: HealthWorkout, l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+    """Any exercise in any order: the machine may be taken."""
+    rows = []
+    for item in workout.items:
+        icon = "✅ " if item.entry is not None else "⏭ " if item.skipped else ""
+        rows.append([_b(f"{icon}{item.title}"[:60], f"hd:g:item:{item.id}")])
+    rows += [[_b(l10n["health_btn_gym_finish"], "hd:g:fin")], _home(l10n)]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def food_keyboard(
+    products: Sequence[HealthProduct], entry: Optional[HealthEntry], l10n: dict[str, Any]
+) -> InlineKeyboardMarkup:
+    marked = {p.title for p in entry.products} if entry else set()
+    buttons = [
+        _b(("✅ " if p.title in marked else "") + p.title[:40], f"hd:f:{entry.id if entry else 0}:{p.id}")
+        for p in products
+    ]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    if entry:
+        rows.append([_b(l10n["health_btn_edit"], f"hd:e:{entry.id}")])
+    rows += [[_b(l10n["health_btn_food_list"], "hd:ed:food")], _home(l10n)]
+    return InlineKeyboardMarkup(inline_keyboard=rows)

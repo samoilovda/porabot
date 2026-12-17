@@ -8,6 +8,9 @@ class HealthDiary(StatesGroup):
     active = State()
     editing_time = State()
     editing_text = State()
+    editing_list = State()
+    # A workout is on: bare numbers are sets of the current exercise.
+    training = State()
 
 
 def is_health_state(raw_state: str | None) -> bool:

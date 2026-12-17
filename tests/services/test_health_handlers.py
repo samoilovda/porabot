@@ -326,6 +326,8 @@ async def test_reminders_go_through_the_habit_flow(app) -> None:
     "hd:home", "hd:write", "hd:close", "hd:day", "hd:day:2026-01-05", "hd:week", "hd:week:2026-01-05", "hd:ex",
     "hd:habits", "hd:list:2026-01-05:0", "hd:list:2026-01-05:99", "hd:day:garbage", "hd:day:9999-12-31", "hd:list:2026-01-05:x",
     "hd:e:999", "hd:e:x", "hd:k:1:nope", "hd:por:1:zz", "hd:sh:1:s:9999", "hd:tm:1", "hd:ty:1", "hd:habit:nope", "hd:e:1",
+    "hd:gym", "hd:food", "hd:g:go", "hd:g:list", "hd:g:fin", "hd:g:skip:9", "hd:g:start:9", "hd:f:0:999", "hd:f:1:1",
+    "hd:ed:food", "hd:ed:999",
 ])
 async def test_every_button_answers(app, data) -> None:
     await app.text("/health _*гречка* [x")  # Markdown characters must not matter

@@ -113,7 +113,9 @@ verify_one() {
     done
 }
 
-verify_one porabot users reminders habit_events payments "?health_entries" "?health_exercise_sets"
+verify_one porabot users reminders habit_events payments "?health_entries" "?health_exercise_sets" \
+    "?health_products" "?health_entry_products" "?health_program_parts" "?health_program_exercises" \
+    "?health_workouts" "?health_workout_items"
 verify_one jobs apscheduler_jobs
 
 if [ "$FAILED" -ne 0 ]; then

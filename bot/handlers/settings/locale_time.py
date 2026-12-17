@@ -220,7 +220,7 @@ async def callback_tzmig_all(
     # Terminal screen — edit_text can't carry a ReplyKeyboardMarkup, so
     # resend the persistent bottom menu as its own small message in case
     # the user collapsed it while typing the timezone.
-    await callback.message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n))
+    await callback.message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n, user))
     await callback.answer()
 
 
@@ -241,7 +241,7 @@ async def callback_tzmig_none(
     items = await _load_tzmig_plan(user, reminder_dao, old_tz, new_tz)
     await state.update_data(tzmig_old_tz=None, tzmig_new_tz=None, tzmig_selected=None)
     await callback.message.edit_text(_render_tz_migration_summary([], items, new_tz, l10n), reply_markup=None)
-    await callback.message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n))
+    await callback.message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n, user))
     await callback.answer()
 
 
@@ -324,7 +324,7 @@ async def callback_tzmig_back(
         await callback.message.edit_text(text, reply_markup=markup)
 
     async def _resend_menu() -> None:
-        await callback.message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n))
+        await callback.message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n, user))
 
     await _render_tz_migration_offer(
         _editor, _resend_menu, user=user, old_tz=old_tz, new_tz=new_tz, reminder_dao=reminder_dao, state=state, l10n=l10n
@@ -352,7 +352,7 @@ async def callback_tzmig_apply(
     migrated, kept = await apply_migration(items, selected_ids, reminder_dao, scheduler_service, new_tz)
     await state.update_data(tzmig_old_tz=None, tzmig_new_tz=None, tzmig_selected=None)
     await callback.message.edit_text(_render_tz_migration_summary(migrated, kept, new_tz, l10n), reply_markup=None)
-    await callback.message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n))
+    await callback.message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n, user))
     await callback.answer()
 
 
@@ -444,7 +444,7 @@ async def callback_set_tz(
         )
         await state.clear()
         text = l10n["cmd_start"].format(name=escape_markdown(callback.from_user.first_name))
-        await callback.message.answer(text, reply_markup=get_main_menu_keyboard(l10n))
+        await callback.message.answer(text, reply_markup=get_main_menu_keyboard(l10n, user))
         await callback.message.answer(l10n["onboarding_example_hint"])
         await callback.answer()
         return
@@ -453,7 +453,7 @@ async def callback_set_tz(
         await callback.message.edit_text(text, reply_markup=markup)
 
     async def _resend_menu() -> None:
-        await callback.message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n))
+        await callback.message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n, user))
 
     await _render_tz_migration_offer(
         _editor, _resend_menu, user=user, old_tz=old_tz, new_tz=action, reminder_dao=reminder_dao, state=state, l10n=l10n

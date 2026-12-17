@@ -57,6 +57,20 @@ _count_table() {
     fi
 }
 
+# A table newer than the backup: the deploy pipeline verifies a backup of the
+# PREVIOUS schema with this, the NEXT version's script, so a missing table is
+# only reported. Once the table exists it is checked like any other.
+_has_table() {
+    local db="$1" table="$2" query
+    query="SELECT count(*) FROM sqlite_master WHERE type='table' AND name='$table'"
+    if [ "$SQLITE_TOOL" = cli ]; then
+        [ "$(sqlite3 "$db" "$query;")" = 1 ]
+    else
+        [ "$(python3 -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute(sys.argv[2]).fetchone()[0])" "$db" "$query")" = 1 ]
+    fi
+}
+
+# Arguments: label, then tables; "?table" marks one an older backup may lack.
 verify_one() {
     local label="$1"; shift
     local latest
@@ -83,6 +97,13 @@ verify_one() {
 
     local table count
     for table in "$@"; do
+        if [ "${table#\?}" != "$table" ]; then
+            table="${table#\?}"
+            if ! _has_table "$restored" "$table"; then
+                echo "Note: $latest — no $table table yet (backup predates it)."
+                continue
+            fi
+        fi
         if ! count="$(_count_table "$restored" "$table" 2>&1)"; then
             echo "FAIL: $latest — SELECT count(*) FROM $table failed: $count" >&2
             FAILED=1
@@ -92,7 +113,7 @@ verify_one() {
     done
 }
 
-verify_one porabot users reminders habit_events payments
+verify_one porabot users reminders habit_events payments "?health_entries" "?health_exercise_sets"
 verify_one jobs apscheduler_jobs
 
 if [ "$FAILED" -ne 0 ]; then

@@ -23,8 +23,8 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Optional
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 # Import Base from engine module (defines table metadata)
 from bot.database.engine import Base
@@ -641,3 +641,72 @@ class UiContext(Base):
     payload_json: Mapped[str] = mapped_column(String, default="{}")
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     result: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+
+class HealthEntry(Base):
+    """One record of the owner's private health diary (bot/handlers/health.py).
+
+    `kind`: food | water | sleep | workout | activity | note | unsorted
+    (a phrase the rules could not classify — kept until the owner picks a type).
+
+    Sleep: `occurred_at` is when they went to bed, `ended_at` when they got up.
+      - still asleep / wake-up never marked: ended_at IS NULL
+      - bedtime unknown (only "got up" was marked): ended_at == occurred_at
+        and duration_sec IS NULL
+    `local_date` is the user's calendar day the record counts towards; for a
+    finished sleep that is the day of waking up, so a night that crosses
+    midnight belongs to the morning it ended on.
+
+    `acted_at` is the last add/close action and orders "undo last": it is
+    later than `created_at` only for a sleep closed by a separate "got up".
+    """
+
+    __tablename__ = "health_entries"
+
+    __table_args__ = (
+        Index("idx_health_entries_user_date", "user_id", "local_date"),
+        Index("idx_health_entries_user_acted", "user_id", "acted_at"),
+        Index("idx_health_entries_user_title", "user_id", "kind", "title_key"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    # Exactly what was typed (empty for button taps); never rewritten by parsing.
+    raw_text: Mapped[str] = mapped_column(String, nullable=False, default="", server_default="")
+    title: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # Normalized title: what makes two records "the same exercise/activity".
+    title_key: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    local_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    duration_sec: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Water: glasses.
+    amount: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Food: s | m | l.
+    portion: Mapped[Optional[str]] = mapped_column(String(1), nullable=True)
+    is_nap: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    acted_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow_naive, server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow_naive, server_default=func.now())
+
+    sets: Mapped[list["HealthExerciseSet"]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", order_by="HealthExerciseSet.position"
+    )
+
+    def __repr__(self) -> str:
+        return f"<HealthEntry(id={self.id}, kind={self.kind}, local_date={self.local_date})>"
+
+
+class HealthExerciseSet(Base):
+    """A group of equal sets inside one workout record: "60 3x8" is one row."""
+
+    __tablename__ = "health_exercise_sets"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    entry_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("health_entries.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    weight_kg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sets: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    reps: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

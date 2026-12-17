@@ -1,0 +1,146 @@
+"""Inline keyboards of the owner's health diary. Callback data: hd:<action>[:args]."""
+
+from datetime import date, timedelta
+from typing import Any, Sequence
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from bot.database.models import HealthEntry
+from bot.services.health_parser import KINDS
+
+PAGE_SIZE = 8
+
+
+def _b(text: str, data: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=data)
+
+
+def _home(l10n: dict[str, Any]) -> list[InlineKeyboardButton]:
+    return [_b(l10n["health_btn_home"], "hd:home")]
+
+
+def home_keyboard(l10n: dict[str, Any], *, writing: bool) -> InlineKeyboardMarkup:
+    rows = [
+        [_b(l10n["health_btn_water"], "hd:water")],
+        [_b(l10n["health_btn_bed"], "hd:bed"), _b(l10n["health_btn_up"], "hd:up")],
+        [_b(l10n["health_btn_day"], "hd:day"), _b(l10n["health_btn_week"], "hd:week")],
+        [_b(l10n["health_btn_exercises"], "hd:ex"), _b(l10n["health_btn_reminders"], "hd:habits")],
+        [_b(l10n["health_btn_undo_last"], "hd:undolast")],
+        [_b(l10n["health_btn_close"], "hd:close") if writing else _b(l10n["health_btn_write"], "hd:write")],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _shift_rows(entry: HealthEntry, l10n: dict[str, Any]) -> list[list[InlineKeyboardButton]]:
+    """One-tap "it was N minutes earlier" for the mark just made."""
+    field = "e" if entry.ended_at is not None else "s"
+    return [[
+        _b(l10n["health_minutes_back"].format(minutes=m), f"hd:sh:{entry.id}:{field}:{m}") for m in (15, 30, 60)
+    ]]
+
+
+def _sleep_time_row(entry: HealthEntry, l10n: dict[str, Any]) -> list[InlineKeyboardButton]:
+    return [
+        _b(l10n["health_btn_bed_time"], f"hd:tm:{entry.id}:s"), _b(l10n["health_btn_up_time"], f"hd:tm:{entry.id}:e"),
+    ]
+
+
+def saved_keyboard(entry: HealthEntry, l10n: dict[str, Any], *, status: str = "new") -> InlineKeyboardMarkup:
+    """Under the reply to a fresh record: the one or two likely next taps."""
+    rows: list[list[InlineKeyboardButton]] = []
+    if entry.kind == "food":
+        rows.append([_b(l10n[f"health_portion_{p}"], f"hd:por:{entry.id}:{p}") for p in "sml"])
+    if entry.kind == "sleep":
+        if status == "already_open":
+            rows.append([_b(l10n["health_btn_bed_now"], "hd:bednow")])
+        rows += _shift_rows(entry, l10n)
+        rows.append(_sleep_time_row(entry, l10n))
+    last = [_b(l10n["health_btn_edit"], f"hd:e:{entry.id}")]
+    if status in ("new", "closed"):
+        last.insert(0, _b(l10n["health_btn_undo"], f"hd:undo:{entry.id}"))
+    rows += [last, _home(l10n)]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kind_keyboard(entry: HealthEntry, l10n: dict[str, Any], *, task_first: bool = False) -> InlineKeyboardMarkup:
+    kinds = [_b(l10n[f"health_kind_{k}"], f"hd:k:{entry.id}:{k}") for k in KINDS]
+    rows = [kinds[i:i + 2] for i in range(0, len(kinds), 2)]
+    rows.insert(0 if task_first else len(rows), [_b(l10n["health_btn_reminder"], f"hd:rem:{entry.id}")])
+    rows += [[_b(l10n["health_btn_delete"], f"hd:del:{entry.id}")], _home(l10n)]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def entry_keyboard(entry: HealthEntry, l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if entry.kind == "food":
+        rows.append([_b(l10n[f"health_portion_{p}"], f"hd:por:{entry.id}:{p}") for p in "sml"])
+    if entry.kind == "sleep":
+        rows.append(_sleep_time_row(entry, l10n))
+    else:
+        rows.append([_b(l10n["health_btn_time"], f"hd:tm:{entry.id}:s")])
+    rows[-1].append(_b(l10n["health_btn_text"], f"hd:tx:{entry.id}"))
+    if entry.raw_text:  # a button tap has no text to re-read as another type
+        rows.append([_b(l10n["health_btn_kind"], f"hd:ty:{entry.id}")])
+    rows.append([_b(l10n["health_btn_delete"], f"hd:del:{entry.id}")])
+    rows.append([_b(l10n["health_btn_records"], f"hd:list:{entry.local_date}:0")])
+    rows.append(_home(l10n))
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def delete_keyboard(entry: HealthEntry, l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_b(l10n["health_btn_delete_yes"], f"hd:delok:{entry.id}")], [_b(l10n["btn_cancel"], f"hd:e:{entry.id}")],
+    ])
+
+
+def several_keyboard(labelled: Sequence[tuple[HealthEntry, str]], l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+    rows = [
+        [_b(label, f"hd:{'ty' if entry.kind == 'unsorted' else 'e'}:{entry.id}")] for entry, label in labelled[:20]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, _home(l10n)])
+
+
+def period_keyboard(action: str, day: date, today: date, l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+    """‹ › through days (action "day") or weeks (action "week")."""
+    step = timedelta(days=1 if action == "day" else 7)
+    arrows = [_b("‹", f"hd:{action}:{(day - step).isoformat()}")]
+    if day < today:
+        arrows.append(_b("›", f"hd:{action}:{min(day + step, today).isoformat()}"))
+    rows = [arrows]
+    if action == "day":
+        rows.append([_b(l10n["health_btn_records"], f"hd:list:{day.isoformat()}:0")])
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, _home(l10n)])
+
+
+def records_keyboard(
+    labelled: Sequence[tuple[HealthEntry, str]], day: date, page: int, l10n: dict[str, Any]
+) -> InlineKeyboardMarkup:
+    pages = max(1, -(-len(labelled) // PAGE_SIZE))
+    page = min(max(page, 0), pages - 1)
+    rows = [[_b(label, f"hd:e:{entry.id}")] for entry, label in labelled[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]]
+    arrows = []
+    if page:
+        arrows.append(_b("‹", f"hd:list:{day.isoformat()}:{page - 1}"))
+    if page < pages - 1:
+        arrows.append(_b("›", f"hd:list:{day.isoformat()}:{page + 1}"))
+    if arrows:
+        rows.append(arrows)
+    rows.append([_b(l10n["health_btn_day"], f"hd:day:{day.isoformat()}")])
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, _home(l10n)])
+
+
+def habits_keyboard(l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+    texts = habit_texts(l10n)
+    rows = [[_b(texts[k], f"hd:habit:{k}") for k in pair] for pair in (("sleep", "water"), ("food", "workout"))]
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, _home(l10n)])
+
+
+def habit_texts(l10n: dict[str, Any]) -> dict[str, str]:
+    return {
+        "sleep": l10n["health_habit_sleep"], "water": l10n["habit_preset_water"],
+        "food": l10n["health_habit_food"], "workout": l10n["habit_preset_workout"],
+    }
+
+
+def home_only_keyboard(l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[_home(l10n)])

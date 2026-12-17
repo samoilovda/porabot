@@ -5,6 +5,9 @@ from bot.lexicon.es import ES
 from bot.lexicon.pt import PT
 from bot.lexicon.ru import RU
 
+# Unit symbols (kg, min, h, s) are spelled the same in these languages.
+_HEALTH_UNIT_KEYS = {"health_unit_h", "health_unit_min", "health_unit_sec", "health_unit_kg", "health_minutes_back"}
+
 
 def test_ru_and_es_cover_all_en_keys() -> None:
     en_keys = set(EN.keys())
@@ -64,7 +67,7 @@ def test_spanish_is_not_accidentally_falling_back_to_english() -> None:
         "tasks_page_indicator",
         # A-19: a star amount + a date, no actual words to translate.
         "paysupport_item",
-    }
+    } | _HEALTH_UNIT_KEYS
     equal_keys = {k for k, v in EN.items() if ES.get(k) == v}
     assert equal_keys <= allowed_equal
 
@@ -77,7 +80,7 @@ def test_portuguese_is_not_accidentally_falling_back_to_english() -> None:
         "time_delta_15m", "time_delta_30m", "time_delta_1h", "time_delta_2h", "time_delta_3h",
         "reminder_prefix", "snooze_15m", "snooze_30m", "snooze_1h", "snooze_2h",
         "btn_prev_page", "btn_next_page", "tasks_page_indicator", "paysupport_item",
-    }
+    } | _HEALTH_UNIT_KEYS
     assert {k for k, v in EN.items() if PT.get(k) == v} <= allowed_equal
 
 

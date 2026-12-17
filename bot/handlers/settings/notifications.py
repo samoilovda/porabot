@@ -164,7 +164,7 @@ async def state_set_quiet_time(
     # message after this one in this flow only carries an inline keyboard.
     await message.answer(
         l10n.get("quiet_time_saved", "✅ Quiet hours updated: {time}").format(time=value),
-        reply_markup=get_main_menu_keyboard(l10n),
+        reply_markup=get_main_menu_keyboard(l10n, user),
         parse_mode="Markdown",
     )
     await message.answer(
@@ -255,7 +255,7 @@ async def state_briefs_set_time(message: Message, state: FSMContext, user: User,
     # flow only ever sends the one inline-keyboard message above — nothing
     # in it carries the persistent bottom menu back after the user typed
     # free text, so resend it as a small separate message.
-    await message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n))
+    await message.answer(l10n.get("main_menu_hint", "👇"), reply_markup=get_main_menu_keyboard(l10n, user))
 
 
 # --- Habit reports ---------------------------------------------------------
@@ -359,7 +359,7 @@ async def state_habit_report_set_time(
 
     await message.answer(
         l10n.get("habit_report_time_saved", "✅ Habit report time updated: {time}").format(time=value),
-        reply_markup=get_main_menu_keyboard(l10n),
+        reply_markup=get_main_menu_keyboard(l10n, user),
         parse_mode="Markdown",
     )
     await message.answer(
@@ -437,7 +437,7 @@ async def state_missed_recovery_set_time(
 
     await message.answer(
         l10n.get("missed_recovery_time_saved", "✅ Missed-task digest time updated: {time}").format(time=value),
-        reply_markup=get_main_menu_keyboard(l10n),
+        reply_markup=get_main_menu_keyboard(l10n, user),
         parse_mode="Markdown",
     )
     await message.answer(

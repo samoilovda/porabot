@@ -17,6 +17,7 @@ from sqlalchemy.exc import OperationalError
 
 from bot.config import config
 from bot.database.dao.habit_event import HabitEventDAO
+from bot.database.dao.health import HealthDAO
 from bot.database.dao.reminder import ReminderDAO
 from bot.database.dao.user import UserDAO
 from bot.database.models import User
@@ -26,6 +27,7 @@ from bot.keyboards.inline import (
     get_ics_feed_keyboard,
     get_language_selection_keyboard,
 )
+from bot.services.health_diary import export_entries
 from bot.services.scheduler import SchedulerService
 from bot.services.user_data import UserDataService
 
@@ -45,12 +47,12 @@ def _dt_iso(value) -> Any:
     return value.isoformat() if value else None
 
 
-def build_data_export(user: User, reminders, habit_events) -> dict:
+def build_data_export(user: User, reminders, habit_events, health_entries=()) -> dict:
     """Build the JSON-serializable payload for the 3.3 data export: user
     settings + reminders + habit_events. Only excludes reminders currently
     inside the undo-delete window (pending_delete_at set) — those are about
     to be purged and aren't meaningfully "the user's data" any more."""
-    return {
+    payload = {
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "user": {
             "id": user.id,
@@ -111,6 +113,10 @@ def build_data_export(user: User, reminders, habit_events) -> dict:
             for e in habit_events
         ],
     }
+    # Only the owner has a health diary; nobody else's export mentions one.
+    if health_entries:
+        payload["health_entries"] = export_entries(health_entries)
+    return payload
 
 
 @router.callback_query(F.data == "settings_export_data")
@@ -120,11 +126,13 @@ async def callback_export_data(
     reminder_dao: ReminderDAO,
     habit_event_dao: HabitEventDAO,
     l10n: dict[str, Any],
+    health_dao: HealthDAO | None = None,
 ) -> None:
     try:
         reminders = await reminder_dao.get_all(user_id=user.id)
         habit_events = await habit_event_dao.get_all(user_id=user.id)
-        payload = build_data_export(user, reminders, habit_events)
+        health_entries = await health_dao.all_for_user(user.id) if health_dao is not None else ()
+        payload = build_data_export(user, reminders, habit_events, health_entries)
         data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         await callback.message.answer_document(
             BufferedInputFile(data, filename=f"porabot_export_{user.id}.json"),
@@ -173,12 +181,17 @@ async def callback_ics_feed_regenerate(
 
 
 @router.callback_query(F.data == "settings_clear_all")
-async def callback_clear_all_prompt(callback: CallbackQuery, l10n: dict[str, Any]) -> None:
+async def callback_clear_all_prompt(
+    callback: CallbackQuery, l10n: dict[str, Any], user: User | None = None, health_dao: HealthDAO | None = None
+) -> None:
+    text = l10n.get(
+        "clear_all_confirm_text",
+        "⚠️ This will delete all your tasks, habits, and settings permanently.\n\nAre you sure?",
+    )
+    if user is not None and health_dao is not None and await health_dao.has_entries(user.id):
+        text = f"{l10n['health_clear_all_note']}\n\n{text}"
     await callback.message.edit_text(
-        l10n.get(
-            "clear_all_confirm_text",
-            "⚠️ This will delete all your tasks, habits, and settings permanently.\n\nAre you sure?",
-        ),
+        text,
         reply_markup=get_clear_all_confirm_keyboard(l10n),
         parse_mode="Markdown",
     )

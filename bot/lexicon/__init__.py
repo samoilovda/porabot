@@ -64,12 +64,14 @@ SUPPORTED_LANGUAGES: frozenset[str] = frozenset(_LEXICONS.keys())
 # from _LEXICONS instead of hardcoding literals means a wording/emoji change
 # to a btn_* lexicon entry (or a new language added to _LEXICONS) stays in
 # sync everywhere these are used to recognize a menu-button tap.
-_MENU_BUTTON_KEYS = ("btn_new_task", "btn_my_tasks", "btn_settings", "btn_habits")
+_MENU_BUTTON_KEYS = ("btn_new_task", "btn_my_tasks", "btn_settings", "btn_habits", "btn_health")
 
 MENU_BUTTON_TEXTS_BY_KEY: dict[str, frozenset[str]] = {
     key: frozenset(lex[key] for lex in _LEXICONS.values()) for key in _MENU_BUTTON_KEYS
 }
 
+# btn_health exists only for the bot's owner (bot/handlers/health.py): for
+# everyone else that text is an ordinary phrase, so it is not listed here.
 ALL_MENU_BUTTON_TEXTS: frozenset[str] = frozenset(
-    text for texts in MENU_BUTTON_TEXTS_BY_KEY.values() for text in texts
+    text for key, texts in MENU_BUTTON_TEXTS_BY_KEY.items() if key != "btn_health" for text in texts
 )

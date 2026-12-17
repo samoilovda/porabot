@@ -16,7 +16,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import BotCommand, ErrorEvent
+from aiogram.types import BotCommand, BotCommandScopeChat, ErrorEvent
 from apscheduler.jobstores.memory import MemoryJobStore
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -424,6 +424,16 @@ async def _set_bot_commands(bot: Bot) -> None:
             await bot.set_my_commands(commands, language_code=lang)
         except TelegramAPIError as e:
             logger.warning("Failed to set bot commands for lang=%s: %s", lang, e)
+            continue
+        # /health is listed only in the owner's own chat with the bot.
+        if lang is None and config.ADMIN_ID:
+            try:
+                await bot.set_my_commands(
+                    [BotCommand(command="health", description=l10n["cmd_desc_health"]), *commands],
+                    scope=BotCommandScopeChat(chat_id=config.ADMIN_ID),
+                )
+            except TelegramAPIError as e:
+                logger.warning("Failed to set the owner's bot commands: %s", e)
 
 
 async def _start_web_server_if_enabled(session_pool):
@@ -589,6 +599,8 @@ async def main() -> None:
     dp.update.middleware(DatabaseMiddleware(session_pool=session_pool))
     from bot.middlewares.notification_offer import NotificationOfferMiddleware
     dp.update.middleware(NotificationOfferMiddleware())
+    from bot.middlewares.health_mode import HealthModeMiddleware
+    dp.update.middleware(HealthModeMiddleware())
     # 3.1: RateLimitMiddleware's per-user hit dict never dropped an entry on
     # its own — a user who sent a handful of messages and never returned
     # left a permanent entry behind. Same cadence as cleanup_stale_timers.

@@ -31,6 +31,7 @@ from bot.database.models import User
 from bot.handlers.settings import _render_settings_text
 from bot.keyboards.inline import get_settings_keyboard
 from bot.lexicon import MENU_BUTTON_TEXTS_BY_KEY
+from bot.states.health import is_health_state
 from bot.states.reminder import ReminderWizard
 
 router = Router(name="menu")
@@ -78,6 +79,8 @@ async def btn_habits(
 
 
 async def _leave_flow(message, state, l10n):
-    if await state.get_state():
+    current = await state.get_state()
+    # Leaving the health diary is ordinary navigation, not an abandoned step.
+    if current and not is_health_state(current):
         await message.answer(l10n["action_closed"])
     await state.clear()

@@ -9,6 +9,7 @@ bot/database/models.py).
 from typing import Sequence
 
 from bot.database.dao.habit_event import HabitEventDAO
+from bot.database.dao.health import HealthDAO
 from bot.database.dao.reminder import ReminderDAO
 from bot.database.models import User
 
@@ -61,7 +62,7 @@ class UserDataService:
         self.habit_event_dao = habit_event_dao
 
     async def reset(self, user: User) -> Sequence[int]:
-        """Deletes tasks/habits/events, resets settings, and commits —
+        """Deletes tasks/habits/events and the health diary, resets settings, and commits —
         all in the caller's session/transaction. Returns the ids of the
         reminders that existed (and therefore may still have a scheduler
         job), so the caller can remove those jobs *after* this commit
@@ -75,6 +76,7 @@ class UserDataService:
         # habit_events is a FK child of reminders, so it goes first.
         await self.habit_event_dao.delete_for_user(user.id)
         await self.reminder_dao.delete_for_user(user.id)
+        await HealthDAO(self.reminder_dao.session).delete_for_user(user.id)
         from sqlalchemy import delete
 
         from bot.database.models import UiContext

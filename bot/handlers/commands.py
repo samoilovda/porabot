@@ -32,7 +32,7 @@ async def cmd_start(message: Message, state: FSMContext, user: User, l10n: dict[
     # default parse_mode=Markdown — an unescaped "_"/"*"/"`"/"[" in it can
     # break formatting or trip a TelegramBadRequest.
     text = l10n["cmd_start"].format(name=escape_markdown(message.from_user.first_name))
-    await message.answer(text, reply_markup=get_main_menu_keyboard(l10n))
+    await message.answer(text, reply_markup=get_main_menu_keyboard(l10n, user))
 
 
 @router.callback_query(F.data.startswith("set_lang_"))
@@ -65,7 +65,7 @@ async def callback_set_lang(
             await callback.message.edit_reply_markup(reply_markup=None)
         except TelegramBadRequest:
             pass
-    await callback.message.answer(new_l10n["lang_set"], reply_markup=None if is_onboarding else get_main_menu_keyboard(new_l10n))
+    await callback.message.answer(new_l10n["lang_set"], reply_markup=None if is_onboarding else get_main_menu_keyboard(new_l10n, user))
 
     if is_onboarding:
         await state.update_data(onboarding_timezone=True)
@@ -74,7 +74,7 @@ async def callback_set_lang(
         return
 
     text = new_l10n["cmd_start"].format(name=escape_markdown(callback.from_user.first_name))
-    await callback.message.answer(text, reply_markup=get_main_menu_keyboard(new_l10n))
+    await callback.message.answer(text, reply_markup=get_main_menu_keyboard(new_l10n, user))
     await callback.answer()
 
 
@@ -102,7 +102,7 @@ async def cmd_cancel(message: Message, state: FSMContext, l10n: dict[str, Any], 
     data = await state.get_data()
     text = await _cancel_text(state, l10n)
     await state.clear()
-    await message.answer(text, reply_markup=get_main_menu_keyboard(l10n))
+    await message.answer(text, reply_markup=get_main_menu_keyboard(l10n, user))
     await _cancel_return(message,data,reminder_dao,user,l10n)
 
 
@@ -115,7 +115,7 @@ async def callback_cancel(callback: CallbackQuery, state: FSMContext, l10n: dict
         await callback.message.edit_reply_markup(reply_markup=None)
     except TelegramBadRequest:
         pass
-    await callback.message.answer(text, reply_markup=get_main_menu_keyboard(l10n))
+    await callback.message.answer(text, reply_markup=get_main_menu_keyboard(l10n, user))
     await _cancel_return(callback.message,data,reminder_dao,user,l10n)
 
     await callback.answer()

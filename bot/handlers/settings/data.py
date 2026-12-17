@@ -28,6 +28,7 @@ from bot.keyboards.inline import (
     get_language_selection_keyboard,
 )
 from bot.services.health_diary import export_entries
+from bot.services.health_gym import export_plan
 from bot.services.scheduler import SchedulerService
 from bot.services.user_data import UserDataService
 
@@ -47,7 +48,7 @@ def _dt_iso(value) -> Any:
     return value.isoformat() if value else None
 
 
-def build_data_export(user: User, reminders, habit_events, health_entries=()) -> dict:
+def build_data_export(user: User, reminders, habit_events, health_entries=(), health_plan=None) -> dict:
     """Build the JSON-serializable payload for the 3.3 data export: user
     settings + reminders + habit_events. Only excludes reminders currently
     inside the undo-delete window (pending_delete_at set) — those are about
@@ -116,6 +117,8 @@ def build_data_export(user: User, reminders, habit_events, health_entries=()) ->
     # Only the owner has a health diary; nobody else's export mentions one.
     if health_entries:
         payload["health_entries"] = export_entries(health_entries)
+    if health_plan and any(health_plan.values()):
+        payload |= health_plan
     return payload
 
 
@@ -132,7 +135,10 @@ async def callback_export_data(
         reminders = await reminder_dao.get_all(user_id=user.id)
         habit_events = await habit_event_dao.get_all(user_id=user.id)
         health_entries = await health_dao.all_for_user(user.id) if health_dao is not None else ()
-        payload = build_data_export(user, reminders, habit_events, health_entries)
+        health_plan = health_dao and export_plan(
+            await health_dao.products(user.id), await health_dao.program(user.id), await health_dao.workouts(user.id)
+        )
+        payload = build_data_export(user, reminders, habit_events, health_entries, health_plan)
         data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
         await callback.message.answer_document(
             BufferedInputFile(data, filename=f"porabot_export_{user.id}.json"),

@@ -646,7 +646,7 @@ class UiContext(Base):
 class HealthEntry(Base):
     """One record of the owner's private health diary (bot/handlers/health.py).
 
-    `kind`: food | water | sleep | workout | activity | note | unsorted
+    `kind`: food | water | sleep | workout | activity | weight | note | unsorted
     (a phrase the rules could not classify — kept until the owner picks a type).
 
     Sleep: `occurred_at` is when they went to bed, `ended_at` when they got up.
@@ -685,6 +685,8 @@ class HealthEntry(Base):
     amount: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Food: s | m | l.
     portion: Mapped[Optional[str]] = mapped_column(String(1), nullable=True)
+    # Body weight.
+    weight_kg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     is_nap: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     acted_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow_naive, server_default=func.now())
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow_naive, server_default=func.now())
@@ -692,13 +694,17 @@ class HealthEntry(Base):
     sets: Mapped[list["HealthExerciseSet"]] = relationship(
         cascade="all, delete-orphan", lazy="selectin", order_by="HealthExerciseSet.position"
     )
+    products: Mapped[list["HealthEntryProduct"]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", order_by="HealthEntryProduct.id"
+    )
 
     def __repr__(self) -> str:
         return f"<HealthEntry(id={self.id}, kind={self.kind}, local_date={self.local_date})>"
 
 
 class HealthExerciseSet(Base):
-    """A group of equal sets inside one workout record: "60 3x8" is one row."""
+    """A group of equal sets inside one workout record: "60 3x8" is one row.
+    A negative weight is help from an assisted machine (gravitron)."""
 
     __tablename__ = "health_exercise_sets"
 
@@ -710,3 +716,108 @@ class HealthExerciseSet(Base):
     weight_kg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     sets: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     reps: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+
+class HealthProduct(Base):
+    """One quick button of the owner's meal plan. Editable data, seeded from
+    bot/services/health_defaults.json on first use."""
+
+    __tablename__ = "health_products"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    is_protein: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # Comma-separated word beginnings that mean this product in a free phrase.
+    keywords: Mapped[str] = mapped_column(String, default="", server_default="")
+
+
+class HealthEntryProduct(Base):
+    """A plan product inside a food record. A snapshot, not a link: editing
+    the button list must not rewrite what was eaten."""
+
+    __tablename__ = "health_entry_products"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    entry_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("health_entries.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    is_protein: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+
+
+class HealthProgramPart(Base):
+    """A part of the training program. Editable data, seeded like products."""
+
+    __tablename__ = "health_program_parts"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    note: Mapped[str] = mapped_column(String, default="", server_default="")
+
+    exercises: Mapped[list["HealthProgramExercise"]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", order_by="HealthProgramExercise.position"
+    )
+
+
+class _PlannedExercise:
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    sets_min: Mapped[int] = mapped_column(Integer, nullable=False)
+    sets_max: Mapped[int] = mapped_column(Integer, nullable=False)
+    # NULL: as many as possible.
+    reps_min: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    reps_max: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Numbers typed for it are repetitions only, without a weight.
+    is_bodyweight: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+
+
+class HealthProgramExercise(_PlannedExercise, Base):
+    __tablename__ = "health_program_exercises"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    part_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("health_program_parts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+
+
+class HealthWorkout(Base):
+    """One walk through a program part. Its items are a snapshot of the plan,
+    so editing the program does not disturb a workout in progress."""
+
+    __tablename__ = "health_workouts"
+
+    __table_args__ = (Index("idx_health_workouts_user_started", "user_id", "started_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    local_date: Mapped[str] = mapped_column(String(10), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Position of the exercise the bot is asking about now.
+    current: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    items: Mapped[list["HealthWorkoutItem"]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", order_by="HealthWorkoutItem.position"
+    )
+
+
+class HealthWorkoutItem(_PlannedExercise, Base):
+    """Done when it has a diary record; deleting that record reopens it."""
+
+    __tablename__ = "health_workout_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    workout_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("health_workouts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    skipped: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    entry_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("health_entries.id", ondelete="SET NULL"), nullable=True
+    )
+
+    entry: Mapped[Optional["HealthEntry"]] = relationship(lazy="selectin")

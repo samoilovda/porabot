@@ -8,6 +8,7 @@ from bot.handlers.donate import router as donate_router
 from bot.handlers.experience import router as experience_router
 from bot.handlers.habits import router as habits_router
 from bot.handlers.health import router as health_router
+from bot.handlers.health_gym import router as health_gym_router
 from bot.handlers.menu import router as menu_router
 from bot.handlers.reminders import router as reminders_router
 from bot.handlers.settings import router as settings_router
@@ -26,6 +27,7 @@ all_routers: list[Router] = [
     donate_router,
     menu_router,
     health_router,  # owner only; after menu_router so menu buttons leave diary mode
+    health_gym_router,
     experience_router,
     settings_router,
     habits_router,

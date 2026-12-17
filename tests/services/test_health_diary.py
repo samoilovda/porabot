@@ -17,7 +17,7 @@ from bot.database.dao.habit_event import HabitEventDAO
 from bot.database.dao.health import HealthDAO
 from bot.database.dao.reminder import ReminderDAO
 from bot.database.engine import create_engine, create_session_maker, init_db
-from bot.database.models import HealthEntry, HealthExerciseSet, User
+from bot.database.models import Base, HealthEntry, HealthExerciseSet, User
 from bot.handlers.settings import build_data_export
 from bot.lexicon import get_l10n
 from bot.services.health_diary import HealthDiaryService, export_entries
@@ -289,6 +289,8 @@ async def test_backup_contains_and_restores_the_diary(db, tmp_path) -> None:
     verified = _run("verify_backup.sh", backups)
     assert verified.returncode == 0, verified.stderr
     assert "health_entries: 2 row(s)" in verified.stdout and "health_exercise_sets: 1 row(s)" in verified.stdout
+    for table in (t for t in Base.metadata.tables if t.startswith("health_")):
+        assert f"{table}: " in verified.stdout, table  # a new table must be added to the script
 
     [archive] = backups.glob("porabot-*.db.gz")
     restored = tmp_path / "restored.db"

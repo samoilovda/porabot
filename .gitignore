@@ -50,3 +50,6 @@ backups/
 heartbeat
 audit_log.txt
 .claude/
+
+# The owner's private lists (bot/services/health_products.py)
+health_defaults.json

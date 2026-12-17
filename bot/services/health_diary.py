@@ -462,11 +462,12 @@ class HealthDiaryService:
             text += "\n" + l10n["health_more"].format(count=hidden)
         return text
 
-    async def week_text(self, last: date, l10n: dict[str, Any]) -> str:
+    async def week_text(self, last: date, l10n: dict[str, Any], *, mornings: int = 0) -> str:
+        """*mornings*: days with the morning exercise; they live among the habits."""
         first = last - timedelta(days=6)
         entries = await self.dao.for_dates(self.user.id, first.isoformat(), last.isoformat())
         title = l10n["health_week_title"].format(first=first.strftime("%d.%m"), last=last.strftime("%d.%m"))
-        if not entries:
+        if not entries and not mornings:
             return f"{title}\n\n{l10n['health_empty']}"
 
         def of(kind: str) -> list[HealthEntry]:
@@ -496,6 +497,8 @@ class HealthDiaryService:
             lines.append("🍽 " + l10n["health_week_food"].format(
                 records=plural(l10n, "health_plural_records", len(food)), days=days(food)
             ))
+        if mornings:
+            lines.append("🤸 " + l10n["health_week_morning"].format(days=plural(l10n, "health_plural_days", mornings)))
         if workouts := of("workout"):
             lines.append("🏋️ " + l10n["health_week_workouts"].format(days=days(workouts)))
             by_exercise: dict[str, list[HealthEntry]] = {}

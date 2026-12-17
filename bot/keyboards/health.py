@@ -19,10 +19,12 @@ def _home(l10n: dict[str, Any]) -> list[InlineKeyboardButton]:
     return [_b(l10n["health_btn_home"], "hd:home")]
 
 
-def home_keyboard(l10n: dict[str, Any], *, writing: bool) -> InlineKeyboardMarkup:
+def home_keyboard(l10n: dict[str, Any], *, writing: bool, morning_done: bool = False) -> InlineKeyboardMarkup:
     rows = [
         [_b(l10n["health_btn_water"], "hd:water"), _b(l10n["health_btn_food"], "hd:food")],
         [_b(l10n["health_btn_bed"], "hd:bed"), _b(l10n["health_btn_up"], "hd:up")],
+        [_b(l10n["health_btn_morning_undo"], "hd:morning:undo") if morning_done
+         else _b(l10n["health_btn_morning"], "hd:morning:done")],
         [_b(l10n["health_btn_day"], "hd:day"), _b(l10n["health_btn_week"], "hd:week")],
         [_b(l10n["health_btn_gym"], "hd:gym"), _b(l10n["health_btn_reminders"], "hd:habits")],
         [_b(l10n["health_btn_undo_last"], "hd:undolast")],

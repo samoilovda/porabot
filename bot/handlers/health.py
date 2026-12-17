@@ -16,7 +16,7 @@ How the diary and one-phrase reminders stay apart:
 Inline buttons work in any state and never switch the mode on by themselves.
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from aiogram import F, Router
@@ -25,6 +25,7 @@ from aiogram.filters import Command, CommandObject, Filter, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message
 
+from bot.database.dao.errors import ReminderValidationError, user_message
 from bot.database.dao.habit_event import HabitEventDAO
 from bot.database.dao.health import HealthDAO
 from bot.database.dao.reminder import ReminderDAO
@@ -43,6 +44,7 @@ from bot.keyboards import health as kb
 from bot.lexicon import MENU_BUTTON_TEXTS_BY_KEY
 from bot.services.health_diary import ICONS, HealthDiaryService, Saved, format_day
 from bot.services.health_gym import GymService
+from bot.services.health_morning import MorningExercise
 from bot.services.health_parser import KINDS, is_undo, parse_clock_input
 from bot.services.scheduler import SchedulerService
 from bot.states.health import HealthDiary, is_health_state
@@ -62,7 +64,9 @@ _EDITING = (HealthDiary.editing_time.state, HealthDiary.editing_text.state)
 async def _home_screen(service: HealthDiaryService, state: FSMContext, l10n: dict[str, Any]) -> Screen:
     writing = is_health_state(await state.get_state())
     hint = l10n["health_mode_on"] if writing else l10n["health_mode_off"]
-    return f"{await service.today_brief(l10n)}\n\n{hint}", kb.home_keyboard(l10n, writing=writing)
+    return f"{await service.today_brief(l10n)}\n\n{hint}", kb.home_keyboard(
+        l10n, writing=writing, morning_done=await MorningExercise(service).done_today()
+    )
 
 
 async def _saved_screen(service: HealthDiaryService, saved: Saved, l10n: dict[str, Any], *, task=False) -> Screen:
@@ -284,6 +288,22 @@ async def cb_water(callback: CallbackQuery, state: FSMContext, user: User, healt
     await show(callback, await _home_screen(service, state, l10n), l10n["health_btn_water"])
 
 
+@router.callback_query(F.data.in_({"hd:morning:done", "hd:morning:undo"}))
+async def cb_morning(
+    callback: CallbackQuery, state: FSMContext, user: User, health_dao: HealthDAO, l10n: dict[str, Any]
+):
+    service = HealthDiaryService(health_dao, user)
+    morning = MorningExercise(service)
+    undo = callback.data.endswith("undo")
+    try:
+        changed = await morning.mark(l10n, undo=undo)
+    except ReminderValidationError as error:
+        return await callback.answer(user_message(error, l10n), show_alert=True)
+    if not changed and not undo and not await morning.done_today():
+        return await callback.answer(l10n["health_morning_paused"], show_alert=True)
+    await show(callback, await _home_screen(service, state, l10n))
+
+
 @router.callback_query(F.data.in_({"hd:bed", "hd:bednow", "hd:up"}))
 async def cb_sleep(callback: CallbackQuery, user: User, health_dao: HealthDAO, l10n: dict[str, Any]):
     service = HealthDiaryService(health_dao, user)
@@ -355,7 +375,12 @@ async def cb_period(callback: CallbackQuery, user: User, health_dao: HealthDAO, 
         return await callback.answer(l10n["invalid_action"], show_alert=True)
     if parts[1] == "list":
         return await show(callback, await _records_screen(service, day, int(page), l10n))
-    text = await (service.day_text(day, l10n) if parts[1] == "day" else service.week_text(day, l10n))
+    if parts[1] == "day":
+        text = await service.day_text(day, l10n)
+    else:
+        first = (day - timedelta(days=6)).isoformat()
+        mornings = await MorningExercise(service).days(first, day.isoformat())
+        text = await service.week_text(day, l10n, mornings=mornings)
     await show(callback, (text, kb.period_keyboard(parts[1], day, service.today, l10n)))
 
 

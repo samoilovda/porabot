@@ -5,6 +5,7 @@ import asyncio
 import json
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -18,6 +19,7 @@ from bot.database.dao.habit_event import HabitEventDAO
 from bot.database.dao.health import HealthDAO
 from bot.database.dao.reminder import ReminderDAO
 from bot.database.models import (
+    HabitEvent,
     HealthEntry,
     HealthEntryProduct,
     HealthExerciseSet,
@@ -309,14 +311,14 @@ async def test_lists_survive_a_round_trip(db) -> None:  # noqa: F811
 async def test_food_buttons_build_one_meal(app) -> None:  # noqa: F811
     await app.tap("hd:food")
     taps = list(app.buttons())
-    chicken = next(d for d, label in app.buttons().items() if label == "Курица")
-    rice = next(d for d, label in app.buttons().items() if label == "Рис")
+    chicken = next(d for d, label in app.buttons().items() if label == "Творог со сметаной")
+    rice = next(d for d, label in app.buttons().items() if label == "Плов")
     # Both tapped before the keyboard was redrawn.
     await app.tap(chicken)
     await app.tap(rice)
     [meal] = await app.rows()
-    assert (meal.title, [p.is_protein for p in meal.products]) == ("Курица, Рис", [True, False])
-    assert "✅ Курица" in app.buttons().values() and len(taps) == len(app.buttons()) - 1
+    assert (meal.title, [p.is_protein for p in meal.products]) == ("Творог со сметаной, Плов", [True, False])
+    assert "✅ Творог со сметаной" in app.buttons().values() and len(taps) == len(app.buttons()) - 1
     for product in (chicken, rice):  # untick both: the record goes away
         await app.tap(f"hd:f:{meal.id}:{product.rsplit(':', 1)[1]}")
     assert await app.rows() == []
@@ -366,18 +368,19 @@ async def test_food_button_list_is_edited_as_text(app) -> None:  # noqa: F811
 
 
 async def test_day_shows_plan_products_and_protein_meals(db) -> None:  # noqa: F811
-    for at, text in (("08:00", "омлет и салат"), ("13:00", "курица с рисом"), ("13:10", "творог"), ("19:00", "чай")):
+    for at, text in (("08:00", "творог и салат"), ("13:00", "обед: грудка с яйцами"), ("13:10", "рыба"), ("19:00", "плов")):
         await add(db, f"2026-12-18 {at}", text)
     service = await diary(db, "2026-12-18 21:00")
     text = await service.day_text(service.today, L10N)
     assert "Приёмов пищи с белком: 2" in text
-    assert "Из плана: " in text and all(p in text for p in ("Курица", "Рис", "Творог", "Овощи/фрукты"))
+    assert "Из плана: " in text and all(p in text for p in ("Творог со сметаной", "Овощи", "Грудка с яйцами", "Рыба", "Плов"))
     empty = await (await diary(db, "2026-12-19 21:00")).day_text(service.today + timedelta(days=1), L10N)
     assert "белк" not in empty and "план" not in empty.lower()  # gaps are not mentioned
 
 
 @pytest.mark.parametrize(("text", "titles"), [
-    ("обед: рис и тунец", ["Рыба или замена", "Рис"]), ("обед, риск и турнир", []), ("обед: сырники со сметаной", ["Творог", "Сметана"]),
+    ("обед: плов и тунец", ["Плов", "Рыба"]), ("обед: гречка с молоком", ["Гречка с молоком"]),
+    ("обед: гречка с курицей", []), ("обед: курица и яйца", ["Грудка с яйцами"]), ("завтрак: творог", ["Творог со сметаной"]),
 ])
 async def test_products_in_a_phrase(db, text, titles) -> None:  # noqa: F811
     assert [p.title for p in (await add(db, "2026-12-18 13:00", text)).products] == titles
@@ -402,7 +405,7 @@ async def _fill(db) -> None:  # noqa: F811
     gym = GymService(await diary(db, "2026-12-18 18:00"))
     workout = await gym.start((await gym.program())[0])
     await gym.type_sets(workout, "12 10 8")
-    await add(db, "2026-12-18 13:00", "курица с рисом")
+    await add(db, "2026-12-18 13:00", "обед: рыба и плов")
     await db.commit()
 
 
@@ -410,11 +413,11 @@ async def test_export_has_the_lists_and_workouts(db) -> None:  # noqa: F811
     await _fill(db)
     dao = HealthDAO(db)
     plan = json.loads(json.dumps(export_plan(await dao.products(1), await dao.program(1), await dao.workouts(1))))
-    assert len(plan["health_products"]) == 7
+    assert len(plan["health_products"]) == 8
     assert [len(p["exercises"]) for p in plan["health_program"]] == [7, 7]
     [workout] = plan["health_workouts"]
     assert workout["items"][0]["entry_id"] and workout["items"][1]["entry_id"] is None
-    assert ["Курица", "Рис"] in [e["products"] for e in export_entries(await dao.all_for_user(1))]
+    assert ["Плов", "Рыба"] in [e["products"] for e in export_entries(await dao.all_for_user(1))]
 
 
 async def test_export_button_has_the_lists(app) -> None:  # noqa: F811
@@ -434,3 +437,55 @@ async def test_clear_all_removes_every_health_table(db) -> None:  # noqa: F811
     await UserDataService(ReminderDAO(db), HabitEventDAO(db)).reset(await db.get(User, 1))
     for model in PLAN_MODELS:
         assert not (await db.execute(select(model).limit(1))).first(), model
+
+
+def test_seeded_protein_products() -> None:
+    seeded = json.loads((Path(gym_handlers.__file__).parents[1] / "services/health_defaults.json").read_text("utf-8"))
+    assert [p["title"] for p in seeded["products"] if p["protein"]] == ["Творог со сметаной", "Грудка с яйцами", "Рыба"]
+
+
+# --- morning exercise ------------------------------------------------------------
+
+async def test_morning_exercise_is_one_tap_on_an_ordinary_habit(app) -> None:  # noqa: F811
+    await app.text(DIARY)
+    assert "hd:morning:done" in app.buttons()
+    await app.tap("hd:morning:done")
+    assert "hd:morning:undo" in app.buttons()
+    await app.tap("hd:morning:done")  # a second tap on the old screen changes nothing
+    [habit] = await app.rows(Reminder)
+    assert (habit.is_habit, habit.is_fluid_habit, habit.fluid_streak_current) == (True, True, 1)
+    [event] = await app.rows(HabitEvent)
+    assert (event.outcome, event.reminder_id) == ("done", habit.id)
+    assert await app.rows() == []  # no second record in the diary
+    assert "Зарядка: 1 день" in await app.tap("hd:week")
+
+    await app.tap("hd:morning:undo")
+    assert "hd:morning:done" in app.buttons() and await app.rows(HabitEvent) == []
+    assert "Зарядка" not in await app.tap("hd:week")
+    [habit] = await app.rows(Reminder)
+    assert habit.fluid_streak_current == 0
+
+
+async def test_two_first_taps_create_one_habit(app) -> None:  # noqa: F811
+    async def feed(update):
+        await app.dp.feed_update(app.bot, update)
+
+    app._feed = feed
+    with patch.object(Bot, "__call__", AsyncMock(side_effect=app._api)):
+        await asyncio.gather(*(app.tap("hd:morning:done") for _ in range(3)))
+    assert len(await app.rows(Reminder)) == len(await app.rows(HabitEvent)) == 1
+
+
+async def test_paused_morning_exercise_is_not_marked(app) -> None:  # noqa: F811
+    await app.tap("hd:morning:done")
+    await app.tap("hd:morning:undo")
+    async with app.pool() as session:
+        await session.execute(update(Reminder).values(paused_until=datetime(2999, 1, 1)))
+        await session.commit()
+    await app.tap("hd:morning:done")
+    assert [m.text for m in app.sent] == [L10N["health_morning_paused"]]
+
+
+async def test_stranger_cannot_mark_morning_exercise(app) -> None:  # noqa: F811
+    await app.tap("hd:morning:done", STRANGER)
+    assert await app.rows(Reminder) == []

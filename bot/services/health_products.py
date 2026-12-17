@@ -4,7 +4,8 @@ Both lists live in the database. health_defaults.json is only the starting
 point, copied in on first use; afterwards the bot never looks at it again for
 that user. They are edited as plain text, one line per item:
 
-    Курица [белок]: куриц, курин
+    Рыба [белок]: рыб, лосос
+    Гречка с молоком: греч+молок
     Тяга вертикального блока — 3×20
     Подтягивания — 3×макс, свой вес
 """
@@ -66,21 +67,20 @@ async def program_of(dao: HealthDAO, user_id: int) -> Sequence[HealthProgramPart
 
 # --- products ---------------------------------------------------------------
 
-def _patterns(product: HealthProduct) -> list[str]:
-    """What means this product in a phrase. Given words are beginnings; up to
-    3 letters must be the whole word ("рис" is not "риск")."""
-    words = [title_key(w) for w in product.keywords.split(",") if w.strip()]
-    if words:
-        return [rf"\b{re.escape(w)}" + (r"\b" if len(w) <= 3 else "") for w in words]
+def _mentions(product: HealthProduct, key: str) -> bool:
+    """Any of the product's keywords begins a word of the text; "греч+молок" needs both."""
+    options = [[title_key(w) for w in option.split("+") if w.strip()] for option in product.keywords.split(",")]
+    options = [words for words in options if words]
+    if options:
+        return any(all(re.search(rf"\b{re.escape(w)}", key) for w in words) for words in options)
     # No words given: the title's own, minus a case ending.
-    return [
-        rf"\b{w}\b" if len(w) <= 3 else rf"\b{w[:-1]}" for w in re.findall(r"[^\W\d_]{3,}", title_key(product.title))
-    ]
+    words = re.findall(r"[^\W\d_]{3,}", title_key(product.title))
+    return any(re.search(rf"\b{w if len(w) <= 3 else w[:-1]}", key) for w in words)
 
 
 def mentioned_products(text: str, products: Sequence[HealthProduct]) -> list[HealthProduct]:
     key = title_key(text)
-    return [p for p in products if any(re.search(pattern, key) for pattern in _patterns(p))]
+    return [p for p in products if _mentions(p, key)]
 
 
 def products_text(products: Sequence[HealthProduct], l10n: dict[str, Any]) -> str:

@@ -16,7 +16,7 @@ How the diary and one-phrase reminders stay apart:
 Inline buttons work in any state and never switch the mode on by themselves.
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from aiogram import F, Router
@@ -25,11 +25,14 @@ from aiogram.filters import Command, CommandObject, Filter, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Chat, InlineKeyboardMarkup, Message
 
+from bot.database.dao.errors import ReminderValidationError, user_message
 from bot.database.dao.habit_event import HabitEventDAO
 from bot.database.dao.health import HealthDAO
 from bot.database.dao.reminder import ReminderDAO
 from bot.database.models import HealthEntry, User
 from bot.handlers.habits import HabitState
+from bot.handlers.health_common import HealthOwnerFilter, Screen, reply, resume_mode, set_mode, show
+from bot.handlers.health_gym import finish_list_edit, typed_in_training, undo_in_training
 from bot.handlers.reminders_quick_reply import handle_quick_reply, parse_quick_reply
 from bot.handlers.reminders_wizard import (
     _reminder_id_from_card,
@@ -39,30 +42,19 @@ from bot.handlers.reminders_wizard import (
 )
 from bot.keyboards import health as kb
 from bot.lexicon import MENU_BUTTON_TEXTS_BY_KEY
-from bot.middlewares.health_mode import LAST_USED_KEY
-from bot.services.health_access import is_health_owner
 from bot.services.health_diary import ICONS, HealthDiaryService, Saved, format_day
+from bot.services.health_gym import GymService
+from bot.services.health_morning import MorningExercise
 from bot.services.health_parser import KINDS, is_undo, parse_clock_input
 from bot.services.scheduler import SchedulerService
 from bot.states.health import HealthDiary, is_health_state
 from bot.utils.telegram import safe_edit_text
 
-
-class HealthOwnerFilter(Filter):
-    async def __call__(self, event: Message | CallbackQuery) -> bool:
-        return is_health_owner(getattr(event.from_user, "id", None))
-
-
 router = Router(name="health")
 router.message.filter(HealthOwnerFilter())
 router.callback_query.filter(HealthOwnerFilter())
 
-Screen = tuple[str, InlineKeyboardMarkup]
-
-
-async def _set_mode(state: FSMContext, mode=HealthDiary.active, **data: Any) -> None:
-    await state.set_state(mode)
-    await state.set_data({LAST_USED_KEY: datetime.now(timezone.utc).timestamp(), **data})
+_EDITING = (HealthDiary.editing_time.state, HealthDiary.editing_text.state)
 
 
 # ---------------------------------------------------------------------------
@@ -72,7 +64,9 @@ async def _set_mode(state: FSMContext, mode=HealthDiary.active, **data: Any) -> 
 async def _home_screen(service: HealthDiaryService, state: FSMContext, l10n: dict[str, Any]) -> Screen:
     writing = is_health_state(await state.get_state())
     hint = l10n["health_mode_on"] if writing else l10n["health_mode_off"]
-    return f"{await service.today_brief(l10n)}\n\n{hint}", kb.home_keyboard(l10n, writing=writing)
+    return f"{await service.today_brief(l10n)}\n\n{hint}", kb.home_keyboard(
+        l10n, writing=writing, morning_done=await MorningExercise(service).done_today()
+    )
 
 
 async def _saved_screen(service: HealthDiaryService, saved: Saved, l10n: dict[str, Any], *, task=False) -> Screen:
@@ -97,6 +91,9 @@ async def _record(service: HealthDiaryService, text: str, l10n: dict[str, Any]) 
         if parsed[0].kind in ("workout", "unsorted") and (found := await service.exercise_lookup(text, l10n)):
             return found, kb.home_only_keyboard(l10n)
     saved = [await service.save(item) for item in parsed]
+    gym = GymService(service)
+    if workout := await gym.active():
+        await gym.adopt(workout, [s.entry for s in saved])
     if len(saved) == 1:
         screen = await _saved_screen(service, saved[0], l10n, task=parsed[0].looks_like_task)
     else:
@@ -112,6 +109,9 @@ async def _record(service: HealthDiaryService, text: str, l10n: dict[str, Any]) 
         if any(s.entry.kind == "unsorted" for s in saved):
             text += f"\n\n{l10n['health_several_unsorted']}"
         screen = text, kb.several_keyboard([(s.entry, _label(service, s.entry, l10n)) for s in saved], l10n)
+    if workout:
+        back = [kb.gym_back_row(l10n)]
+        screen = screen[0], InlineKeyboardMarkup(inline_keyboard=back + screen[1].inline_keyboard)
     # Durable before the reply says "saved".
     await service.dao.session.commit()
     return screen
@@ -130,15 +130,6 @@ async def _records_screen(service: HealthDiaryService, day: date, page: int, l10
     return text, kb.records_keyboard(labelled, day, page, l10n)
 
 
-async def _reply(message: Message, screen: Screen) -> None:
-    await message.answer(screen[0], reply_markup=screen[1], parse_mode=None)
-
-
-async def _show(callback: CallbackQuery, screen: Screen, toast: Optional[str] = None) -> None:
-    await safe_edit_text(callback.message, screen[0], reply_markup=screen[1], parse_mode=None)
-    await callback.answer(toast)
-
-
 # ---------------------------------------------------------------------------
 # Opening
 # ---------------------------------------------------------------------------
@@ -147,8 +138,9 @@ async def _show(callback: CallbackQuery, screen: Screen, toast: Optional[str] = 
 async def open_diary(
     message: Message, state: FSMContext, user: User, health_dao: HealthDAO, l10n: dict[str, Any]
 ) -> None:
-    await _set_mode(state)
-    await _reply(message, await _home_screen(HealthDiaryService(health_dao, user), state, l10n))
+    service = HealthDiaryService(health_dao, user)
+    await resume_mode(state, service)
+    await reply(message, await _home_screen(service, state, l10n))
 
 
 @router.message(Command("health"))
@@ -159,7 +151,7 @@ async def cmd_health(
     """`/health` opens the diary; `/health жим 60 3х8` records one phrase
     without entering the mode (or disturbing another flow)."""
     if command.args:
-        await _reply(message, await _record(HealthDiaryService(health_dao, user), command.args, l10n))
+        await reply(message, await _record(HealthDiaryService(health_dao, user), command.args, l10n))
         return
     await open_diary(message, state, user, health_dao, l10n)
 
@@ -182,7 +174,11 @@ async def phrase_in_diary(
     habit_event_dao: HabitEventDAO, scheduler_service: SchedulerService, l10n: dict[str, Any],
 ) -> None:
     current = await state.get_state()
-    if quick := parse_quick_reply(message.text):
+    # During a workout a bare "30" is repetitions; "+30" is still a snooze.
+    sets_first = (
+        current == HealthDiary.training.state and message.reply_to_message is None and message.text.strip()[:1].isdigit()
+    )
+    if not sets_first and (quick := parse_quick_reply(message.text)):
         try:
             await handle_quick_reply(
                 message, quick, state, user, l10n, reminder_dao, habit_event_dao, scheduler_service
@@ -195,14 +191,22 @@ async def phrase_in_diary(
         return
 
     service = HealthDiaryService(health_dao, user)
-    if current != HealthDiary.active.state:
+    if current == HealthDiary.editing_list.state:
+        await finish_list_edit(message, state, service, l10n)
+        return
+    if current in _EDITING:
         await _finish_edit(message, state, service, current, l10n)
         return
     if is_undo(message.text):
-        text = await _undo(service, await health_dao.latest(user.id), l10n)
-        await _reply(message, (text, kb.home_only_keyboard(l10n)))
+        latest = await health_dao.latest(user.id)
+        if current == HealthDiary.training.state and await undo_in_training(message, service, latest, l10n):
+            return
+        text = await _undo(service, latest, l10n)
+        await reply(message, (text, kb.home_only_keyboard(l10n)))
         return
-    await _reply(message, await _record(service, message.text, l10n))
+    if current == HealthDiary.training.state and await typed_in_training(message, service, l10n):
+        return
+    await reply(message, await _record(service, message.text, l10n))
 
 
 async def _finish_edit(
@@ -211,7 +215,7 @@ async def _finish_edit(
     data = await state.get_data()
     entry = await service.dao.get_owned(data.get("health_entry_id", 0), service.user.id)
     if entry is None:
-        await _set_mode(state)
+        await resume_mode(state, service)
         await message.answer(l10n["item_not_found"], parse_mode=None)
         return
     if current == HealthDiary.editing_time.state:
@@ -229,8 +233,8 @@ async def _finish_edit(
     # The FSM row lives in the same SQLite file but is written through another
     # session: release this transaction's write lock first.
     await service.dao.session.commit()
-    await _set_mode(state)
-    await _reply(message, (text, kb.entry_keyboard(entry, l10n)))
+    await resume_mode(state, service)
+    await reply(message, (text, kb.entry_keyboard(entry, l10n)))
 
 
 @router.message(StateFilter(HealthDiary), ~F.text, ~F.pinned_message)
@@ -255,15 +259,17 @@ async def _undo(service: HealthDiaryService, entry: Optional[HealthEntry], l10n:
 
 @router.callback_query(F.data == "hd:home")
 async def cb_home(callback: CallbackQuery, state: FSMContext, user: User, health_dao: HealthDAO, l10n: dict[str, Any]):
-    if await state.get_state() in (HealthDiary.editing_time.state, HealthDiary.editing_text.state):
-        await _set_mode(state)  # walked away from the prompt
-    await _show(callback, await _home_screen(HealthDiaryService(health_dao, user), state, l10n))
+    service = HealthDiaryService(health_dao, user)
+    if await state.get_state() in (*_EDITING, HealthDiary.editing_list.state):
+        await resume_mode(state, service)  # walked away from the prompt
+    await show(callback, await _home_screen(service, state, l10n))
 
 
 @router.callback_query(F.data == "hd:write")
 async def cb_write(callback: CallbackQuery, state: FSMContext, user: User, health_dao: HealthDAO, l10n: dict[str, Any]):
-    await _set_mode(state)
-    await _show(callback, await _home_screen(HealthDiaryService(health_dao, user), state, l10n))
+    service = HealthDiaryService(health_dao, user)
+    await resume_mode(state, service)
+    await show(callback, await _home_screen(service, state, l10n))
 
 
 @router.callback_query(F.data == "hd:close")
@@ -279,7 +285,23 @@ async def cb_water(callback: CallbackQuery, state: FSMContext, user: User, healt
     service = HealthDiaryService(health_dao, user)
     await service.add_water()
     await health_dao.session.commit()
-    await _show(callback, await _home_screen(service, state, l10n), l10n["health_btn_water"])
+    await show(callback, await _home_screen(service, state, l10n), l10n["health_btn_water"])
+
+
+@router.callback_query(F.data.in_({"hd:morning:done", "hd:morning:undo"}))
+async def cb_morning(
+    callback: CallbackQuery, state: FSMContext, user: User, health_dao: HealthDAO, l10n: dict[str, Any]
+):
+    service = HealthDiaryService(health_dao, user)
+    morning = MorningExercise(service)
+    undo = callback.data.endswith("undo")
+    try:
+        changed = await morning.mark(l10n, undo=undo)
+    except ReminderValidationError as error:
+        return await callback.answer(user_message(error, l10n), show_alert=True)
+    if not changed and not undo and not await morning.done_today():
+        return await callback.answer(l10n["health_morning_paused"], show_alert=True)
+    await show(callback, await _home_screen(service, state, l10n))
 
 
 @router.callback_query(F.data.in_({"hd:bed", "hd:bednow", "hd:up"}))
@@ -291,7 +313,7 @@ async def cb_sleep(callback: CallbackQuery, user: User, health_dao: HealthDAO, l
         saved = await service.went_to_bed(confirmed=callback.data == "hd:bednow")
     screen = await _saved_screen(service, saved, l10n)
     await health_dao.session.commit()
-    await _show(callback, screen)
+    await show(callback, screen)
 
 
 @router.callback_query(F.data == "hd:undolast")
@@ -301,18 +323,18 @@ async def cb_undo_last(
     service = HealthDiaryService(health_dao, user)
     text = await _undo(service, await health_dao.latest(user.id), l10n)
     home, markup = await _home_screen(service, state, l10n)
-    await _show(callback, (f"{text}\n\n{home}", markup))
+    await show(callback, (f"{text}\n\n{home}", markup))
 
 
 @router.callback_query(F.data == "hd:ex")
 async def cb_exercises(callback: CallbackQuery, user: User, health_dao: HealthDAO, l10n: dict[str, Any]):
     text = await HealthDiaryService(health_dao, user).exercises_text(l10n)
-    await _show(callback, (text, kb.home_only_keyboard(l10n)))
+    await show(callback, (text, kb.home_only_keyboard(l10n)))
 
 
 @router.callback_query(F.data == "hd:habits")
 async def cb_habits(callback: CallbackQuery, l10n: dict[str, Any]):
-    await _show(callback, (l10n["health_reminders_text"], kb.habits_keyboard(l10n)))
+    await show(callback, (l10n["health_reminders_text"], kb.habits_keyboard(l10n)))
 
 
 @router.callback_query(F.data.startswith("hd:habit:"))
@@ -352,9 +374,14 @@ async def cb_period(callback: CallbackQuery, user: User, health_dao: HealthDAO, 
     if day is None or not page.isdecimal():
         return await callback.answer(l10n["invalid_action"], show_alert=True)
     if parts[1] == "list":
-        return await _show(callback, await _records_screen(service, day, int(page), l10n))
-    text = await (service.day_text(day, l10n) if parts[1] == "day" else service.week_text(day, l10n))
-    await _show(callback, (text, kb.period_keyboard(parts[1], day, service.today, l10n)))
+        return await show(callback, await _records_screen(service, day, int(page), l10n))
+    if parts[1] == "day":
+        text = await service.day_text(day, l10n)
+    else:
+        first = (day - timedelta(days=6)).isoformat()
+        mornings = await MorningExercise(service).days(first, day.isoformat())
+        text = await service.week_text(day, l10n, mornings=mornings)
+    await show(callback, (text, kb.period_keyboard(parts[1], day, service.today, l10n)))
 
 
 # ---------------------------------------------------------------------------
@@ -389,12 +416,12 @@ async def cb_entry(
         return await _missing(callback, l10n)
     text = HealthDiaryService(health_dao, user).describe(entry, l10n)
     if action == "ty":
-        return await _show(callback, (text, kb.kind_keyboard(entry, l10n)))
+        return await show(callback, (text, kb.kind_keyboard(entry, l10n)))
     if action == "del":
-        return await _show(
+        return await show(
             callback, (f"{text}\n\n{l10n['health_confirm_delete']}", kb.delete_keyboard(entry, l10n))
         )
-    await _show(callback, (text, kb.entry_keyboard(entry, l10n)))
+    await show(callback, (text, kb.entry_keyboard(entry, l10n)))
 
 
 @router.callback_query(EntryAction("undo", "delok"))
@@ -410,7 +437,7 @@ async def cb_remove(
         await health_dao.remove(entry)
         await health_dao.session.commit()
         text = l10n["health_deleted"]
-    await _show(callback, (text, kb.home_only_keyboard(l10n)))
+    await show(callback, (text, kb.home_only_keyboard(l10n)))
 
 
 @router.callback_query(EntryAction("por", "sh", "k"))
@@ -433,7 +460,7 @@ async def cb_change(
         return await callback.answer(l10n["invalid_action"], show_alert=True)
     screen = await _saved_screen(service, Saved(entry), l10n)
     await health_dao.session.commit()
-    await _show(callback, screen)
+    await show(callback, screen)
 
 
 @router.callback_query(EntryAction("tm", "tx"))
@@ -445,12 +472,12 @@ async def cb_ask_edit(
         return await _missing(callback, l10n)
     if action == "tm":
         field = "e" if args == ["e"] and entry.kind == "sleep" else "s"
-        await _set_mode(state, HealthDiary.editing_time, health_entry_id=entry.id, health_field=field)
+        await set_mode(state, HealthDiary.editing_time, health_entry_id=entry.id, health_field=field)
     else:
-        await _set_mode(state, HealthDiary.editing_text, health_entry_id=entry.id)
+        await set_mode(state, HealthDiary.editing_text, health_entry_id=entry.id)
     text = HealthDiaryService(health_dao, user).describe(entry, l10n)
     prompt = l10n["health_ask_time" if action == "tm" else "health_ask_text"]
-    await _show(callback, (f"{text}\n\n{prompt}", kb.home_only_keyboard(l10n)))
+    await show(callback, (f"{text}\n\n{prompt}", kb.home_only_keyboard(l10n)))
 
 
 @router.callback_query(EntryAction("rem"))

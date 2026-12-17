@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     # files so the directory is guaranteed to already exist and be writable.
     HEARTBEAT_FILE: str = "heartbeat"
 
+    # Starting lists of the owner's health diary (docs/health_defaults.example.json).
+    # Empty: health_defaults.json in the directory of the SQLite database.
+    HEALTH_DEFAULTS_FILE: str = ""
+
     # --- Web server (4.4/4.6) ---
     # aiohttp server run as an asyncio task alongside the long-polling loop
     # (see bot/services/webserver.py, wired up in bot/__main__.py). Serves

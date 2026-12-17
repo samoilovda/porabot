@@ -38,6 +38,7 @@ class ParsedEntry:
     glasses: Optional[int] = None
     duration_sec: Optional[int] = None
     sets: tuple[SetGroup, ...] = ()
+    weight_kg: Optional[float] = None  # body weight
     looks_like_task: bool = False
 
 
@@ -350,6 +351,89 @@ def _exercise_title(phrase: _Phrase) -> str:
         return title
 
 
+_HELP_RE = re.compile(r"\b(?:с\s+)?помощь\w*\b|\bassist\w*\b")
+_MINUS_RE = re.compile(r"(?<=\s)[-−–](?=\d)")
+
+
+def _take_help(phrase: _Phrase) -> bool:
+    """True if the weight named is an assisted machine's help ("помощь 20",
+    "гравитрон 20", "-20"), stored as a negative weight."""
+    found = "гравитрон" in phrase.norm
+    for pattern in (_HELP_RE, _MINUS_RE) if _BODYWEIGHT_RE.search(phrase.norm) or found else (_HELP_RE,):
+        if match := pattern.search(phrase.norm):
+            phrase.cut(match)
+            found = True
+    return found
+
+
+def _as_help(groups: tuple[SetGroup, ...]) -> tuple[SetGroup, ...]:
+    return tuple(replace(g, weight=-g.weight) if g.weight else g for g in groups)
+
+
+_SETS_ONLY_RE = re.compile(r"[\d\s.,;x/+\-−]*")
+
+
+def parse_sets(text: str, *, bodyweight: bool, last_weight: Optional[float] = None) -> Optional[tuple[SetGroup, ...]]:
+    """Bare sets for an exercise already known: "50 12 12 10" is a weight and
+    the reps of each set, "50 12, 55 10" changes the weight, "50 3х12" works
+    too. For bodyweight exercises every number is reps ("12 10 8") unless the
+    weight is marked: "помощь 20 10 8" or "-20 10 8" (help), "+10 8 8" (extra).
+    A lone number after earlier sets repeats their weight (*last_weight*).
+    None if the text is anything else."""
+    groups: list[SetGroup] = []
+    for part in re.split(r",(?!\d)|[;\n]", text):
+        if not part.strip():
+            continue
+        phrase = _Phrase(part)
+        sign = 0
+        if match := _HELP_RE.search(phrase.norm) or re.search(r"\bгравитрон\w*", phrase.norm):
+            phrase.cut(match)
+            sign = -1
+        if match := re.match(r"\s*([-−+])\s*(?=\d)", phrase.norm):
+            phrase.cut(match)
+            sign = 1 if match.group(1) == "+" and not sign else -1
+        has_unit = bool(re.search(r"\d\s*(?:кг|kg)\b", phrase.norm))
+        phrase.norm = re.sub(r"(?<=\d)(\s*)(?:кг|kg)\b", r"\1  ", phrase.norm)
+        phrase.norm = re.sub(r"(?<=\d)-(?=\d)", "/", phrase.norm)  # "10-8-6"
+        if not _SETS_ONLY_RE.fullmatch(_SET_WORDS_RE.sub(" ", phrase.norm)):
+            return None
+        weighted = not bodyweight or bool(sign) or has_unit
+        if re.search(r"x|/|\bпо\b", phrase.norm):
+            found = _take_sets(phrase, bodyweight=not weighted)
+        else:
+            numbers = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", phrase.norm)]
+            weight = None
+            if weighted and (len(numbers) > 1 or sign or has_unit):
+                weight = numbers.pop(0)
+            elif weighted:
+                if last_weight is None:
+                    return None
+                weight, sign = abs(last_weight), -1 if last_weight < 0 else 1
+            if any(not n.is_integer() for n in numbers):
+                return None
+            found = tuple(SetGroup(weight, 1, int(n)) for n in numbers)
+        if not found or any(not g.reps or g.reps > 999 or (g.weight or 0) > 999 for g in found):
+            return None
+        groups += _as_help(found) if sign < 0 else found
+    return tuple(groups) or None
+
+
+_WEIGHT_RE = re.compile(
+    r"(?:(?:мой\s+)?вес(?:\s+тела)?|взвесил(?:ся|ась)|вешу|(?:my\s+)?(?:body\s*)?weight)\s*[:=—-]?\s*"
+    r"(\d{2,3}(?:\.\d{1,2})?)\s*(?:кг|kg)?"
+)
+
+
+def _weight(raw: str, now: datetime, *, forced: bool = False) -> Optional[ParsedEntry]:
+    phrase = _Phrase(raw)
+    at = _take_moment(phrase, now)
+    norm = " ".join(phrase.norm.split()).strip(" .,!")
+    match = _WEIGHT_RE.fullmatch(f"вес {norm}" if forced and norm[:1].isdigit() else norm)
+    if not match or not 20 <= float(match.group(1)) <= 400:
+        return None
+    return ParsedEntry("weight", raw, at=at, weight_kg=float(match.group(1)))
+
+
 def _workout(raw: str, now: datetime, *, forced: bool = False) -> Optional[ParsedEntry]:
     phrase = _Phrase(raw)
     at = _take_moment(phrase, now)
@@ -359,7 +443,11 @@ def _workout(raw: str, now: datetime, *, forced: bool = False) -> Optional[Parse
     duration = _take_duration(phrase)
     if duration is not None and not known and not forced:
         return None
-    groups = _take_sets(phrase, bodyweight=bool(_BODYWEIGHT_RE.search(phrase.norm)))
+    bodyweight = bool(_BODYWEIGHT_RE.search(phrase.norm))
+    helped = _take_help(phrase)
+    groups = _take_sets(phrase, bodyweight=bodyweight and not helped)
+    if helped:
+        groups = _as_help(groups)
     title = _exercise_title(phrase)
     if not re.search(r"[^\W\d_]{2}", title):
         if not forced:
@@ -489,7 +577,7 @@ def _parse_one(raw: str, now: datetime) -> ParsedEntry:
         return replace(unsorted, looks_like_task=True)
     try:
         # Sleep first: "лёг в 23:30" is last night, not a moment still ahead.
-        if found := _sleep(raw, now) or _water(raw, now):
+        if found := _sleep(raw, now) or _water(raw, now) or _weight(raw, now):
             return found
         if _MEAL_RE.search(phrase.norm):
             return _plain("food", raw, now)
@@ -549,7 +637,9 @@ class RuleHealthParser:
                 if found is not None:
                     return replace(found, raw=raw)
                 return ParsedEntry("sleep", raw, sleep="end", at=_plain("note", raw, now).at)
-            if kind == "water":
+            if kind == "weight":
+                found = _weight(raw, now, forced=True) or _plain("note", raw, now)
+            elif kind == "water":
                 found = _water(raw, now, forced=True)
             elif kind == "workout":
                 found = _workout(raw, now, forced=True)

@@ -56,7 +56,7 @@ Recognized repeats: every day / morning / evening, weekdays, weekends, every wee
 - **Data export** — one-tap JSON export of every task, habit, and habit event
 - **Read-only calendar feed** — a personal, revocable `.ics` URL to subscribe to in Google/Apple Calendar
 - **Mini App progress view** — a small Telegram Mini App showing habit scores and a completion heatmap; deliberate "not today" skips are counted and shown separately from missed cycles
-- **Owner's health diary** — food, water, sleep, gym and activity logged by phrase or button (`bench 60 3x8`, `walk 40 min`), with day and week summaries; exists only for `ADMIN_ID`, is parsed by local rules, and is covered by the data export, "Clear all" and backups
+- **Owner's health diary** — food, water, sleep, gym and activity logged by phrase or button (`bench 60 3x8`, `walk 40 min`), with day and week summaries, meal-plan product buttons, a one-tap morning exercise habit, body weight, and a gym walk-through of a training program (plan, last result, short input like `50 12 12 10`) whose lists are edited right in the chat; exists only for `ADMIN_ID`, is parsed by local rules, and is covered by the data export, "Clear all" and backups
 
 ### General
 

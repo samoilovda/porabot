@@ -43,3 +43,6 @@ nohup.out
 
 # Frontend test dependencies are not needed by the static Mini App
 node_modules/
+
+# The owner's private lists (bot/services/health_products.py)
+health_defaults.json

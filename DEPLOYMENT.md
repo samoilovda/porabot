@@ -53,6 +53,13 @@ instead, `.env` is all that's read — a three-slash relative path there would
 put the database outside the mounted volume, invisible to
 `docker compose up -d --build` and lost on the next container recreate.
 
+**Optional:** starting lists for the owner's health diary (training program and
+food buttons) are read from `health_defaults.json` next to the database
+(`/app/data/health_defaults.json` in the container; override with
+`HEALTH_DEFAULTS_FILE`). Format: `docs/health_defaults.example.json`. The file is
+private: never commit it. It must be readable by the container user. Without it
+the lists start empty and are filled in the chat.
+
 ---
 
 ## Step 3: Create Data Directory

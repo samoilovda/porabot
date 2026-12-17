@@ -13,9 +13,18 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Sequence
 
 from bot.database.dao.health import HealthDAO
-from bot.database.models import HealthEntry, HealthExerciseSet, User
+from bot.database.models import HealthEntry, HealthEntryProduct, HealthExerciseSet, User
 from bot.lexicon import plural
-from bot.services.health_parser import ClockInput, HealthParser, ParsedEntry, RuleHealthParser, SetGroup, title_key
+from bot.services.health_parser import (
+    ClockInput,
+    HealthParser,
+    ParsedEntry,
+    RuleHealthParser,
+    SetGroup,
+    parse_sets,
+    title_key,
+)
+from bot.services.health_products import mentioned_products, products_of
 from bot.utils.pagination import limit_items, preview_line
 from bot.utils.time_ext import _safe_tz, to_utc_aware, to_utc_naive
 
@@ -24,12 +33,14 @@ MAX_SLEEP = timedelta(hours=16)
 # Marking the same thing again this soon corrects it instead of adding another.
 REPEATED_MARK = timedelta(hours=3)
 NAP_MAX = timedelta(hours=4)
+# Food records this close together are one meal.
+MEAL_GAP = timedelta(minutes=30)
 FREQUENCY_DAYS = 30
 _DAY_LINES = 60
 _EXERCISE_LINES = 25
 
 ICONS = {
-    "food": "🍽", "water": "💧", "sleep": "😴", "workout": "🏋️", "activity": "🚶", "note": "📝", "unsorted": "❔",
+    "food": "🍽", "water": "💧", "sleep": "😴", "workout": "🏋️", "activity": "🚶", "weight": "⚖️", "note": "📝", "unsorted": "❔",
 }
 
 
@@ -82,7 +93,15 @@ class HealthDiaryService:
             return await self.got_up(parsed.at, raw=parsed.raw)
         entry = self._blank(parsed.kind, self._utc_or_now(parsed.at), parsed.raw)
         self._fill(entry, parsed)
+        await self._tag_products(entry)
         return Saved(await self.dao.add(entry))
+
+    async def _tag_products(self, entry: HealthEntry) -> None:
+        """Which plan products a typed meal mentions ("гречка с курицей")."""
+        found = []
+        if entry.kind == "food":
+            found = mentioned_products(entry.title or "", await products_of(self.dao, self.user.id))
+        entry.products = [HealthEntryProduct(title=p.title, is_protein=p.is_protein) for p in found]
 
     async def add_water(self) -> HealthEntry:
         entry = self._blank("water", self.now, "")
@@ -93,7 +112,7 @@ class HealthDiaryService:
         return HealthEntry(
             user_id=self.user.id, kind=kind, raw_text=raw, occurred_at=occurred_at,
             local_date=self.to_local(occurred_at).date().isoformat(),
-            acted_at=self.now, created_at=self.now, is_nap=False, sets=[],
+            acted_at=self.now, created_at=self.now, is_nap=False, sets=[], products=[],
         )
 
     @staticmethod
@@ -103,6 +122,7 @@ class HealthDiaryService:
         entry.title_key = title_key(parsed.title) if parsed.title and parsed.kind in ("workout", "activity") else None
         entry.duration_sec = parsed.duration_sec
         entry.amount = parsed.glasses
+        entry.weight_kg = parsed.weight_kg
         if parsed.kind != "food":
             entry.portion = None
         entry.sets = [
@@ -213,6 +233,16 @@ class HealthDiaryService:
     async def set_text(self, entry: HealthEntry, text: str) -> bool:
         """Replace what is recorded; its time stays unless the text names one.
         False if the text holds several records (nothing is changed)."""
+        if entry.kind == "workout" and entry.sets:
+            # "50 12 12 10" typed over an exercise: new numbers, same exercise.
+            bodyweight = all(s.weight_kg is None or s.weight_kg < 0 for s in entry.sets)
+            if groups := parse_sets(text, bodyweight=bodyweight, last_weight=entry.sets[-1].weight_kg):
+                entry.sets = [
+                    HealthExerciseSet(position=i, weight_kg=g.weight, sets=g.sets, reps=g.reps)
+                    for i, g in enumerate(groups)
+                ]
+                await self.dao.session.flush()
+                return True
         parsed = await self.parser.parse(text, self.now_local)
         if len(parsed) != 1:
             return False
@@ -228,6 +258,7 @@ class HealthDiaryService:
             was_sleep = entry.kind == "sleep"
             if not was_sleep:
                 self._fill(entry, parsed)
+                entry.products = []
                 entry.ended_at = entry.occurred_at
             if parsed.sleep == "span":
                 entry.occurred_at, entry.ended_at = self._utc_or_now(parsed.start), self._utc_or_now(parsed.end)
@@ -244,6 +275,7 @@ class HealthDiaryService:
             await self._refresh_sleep(entry)
             return
         self._fill(entry, parsed)
+        await self._tag_products(entry)
         entry.ended_at, entry.is_nap = None, False
         if parsed.at is not None:
             entry.occurred_at = self._utc_or_now(parsed.at)
@@ -323,6 +355,8 @@ class HealthDiaryService:
                 self._clock(entry.occurred_at), self._clock(entry.ended_at), format_duration(entry.duration_sec, l10n),
                 f" · {l10n['health_nap']}" if entry.is_nap else "",
             )
+        if entry.kind == "weight" and entry.weight_kg is not None:
+            return f"{entry.weight_kg:g} {l10n['health_unit_kg']}"
         if entry.kind == "food" and entry.portion:
             return f"{title} · {l10n['health_portion_' + entry.portion].lower()}"
         if entry.kind in ("workout", "activity"):
@@ -402,6 +436,8 @@ class HealthDiaryService:
         moved = sum(e.duration_sec or 0 for e in entries if e.kind == "activity")
         activity = format_duration(moved, l10n) if moved else str(by_kind["activity"] or "—")
         lines.append(f"🚶 {activity}")
+        if weighed := [e for e in entries if e.weight_kg is not None]:
+            lines.append(f"⚖️ {self.entry_line(weighed[-1], l10n)}")
         if by_kind["unsorted"]:
             lines.append(f"❔ {l10n['health_unsorted_count'].format(count=by_kind['unsorted'])}")
         return "\n".join(lines)
@@ -409,6 +445,11 @@ class HealthDiaryService:
     async def day_text(self, day: date, l10n: dict[str, Any]) -> str:
         entries = await self.dao.for_dates(self.user.id, day.isoformat(), day.isoformat())
         text = f"{l10n['health_day_title'].format(date=format_day(day, l10n))}\n\n{self._totals(entries, l10n)}"
+        products = list(dict.fromkeys(p.title for e in entries for p in e.products))
+        if products:
+            text += "\n" + l10n["health_day_products"].format(products=preview_line(", ".join(products), 300))
+        if meals := protein_meals(entries):
+            text += "\n" + l10n["health_day_protein"].format(count=meals)
         # Glasses are only counted: one line per tap would drown the rest.
         shown, hidden = limit_items([e for e in entries if e.kind != "water"], _DAY_LINES)
         if shown:
@@ -421,11 +462,12 @@ class HealthDiaryService:
             text += "\n" + l10n["health_more"].format(count=hidden)
         return text
 
-    async def week_text(self, last: date, l10n: dict[str, Any]) -> str:
+    async def week_text(self, last: date, l10n: dict[str, Any], *, mornings: int = 0) -> str:
+        """*mornings*: days with the morning exercise; they live among the habits."""
         first = last - timedelta(days=6)
         entries = await self.dao.for_dates(self.user.id, first.isoformat(), last.isoformat())
         title = l10n["health_week_title"].format(first=first.strftime("%d.%m"), last=last.strftime("%d.%m"))
-        if not entries:
+        if not entries and not mornings:
             return f"{title}\n\n{l10n['health_empty']}"
 
         def of(kind: str) -> list[HealthEntry]:
@@ -455,6 +497,8 @@ class HealthDiaryService:
             lines.append("🍽 " + l10n["health_week_food"].format(
                 records=plural(l10n, "health_plural_records", len(food)), days=days(food)
             ))
+        if mornings:
+            lines.append("🤸 " + l10n["health_week_morning"].format(days=plural(l10n, "health_plural_days", mornings)))
         if workouts := of("workout"):
             lines.append("🏋️ " + l10n["health_week_workouts"].format(days=days(workouts)))
             by_exercise: dict[str, list[HealthEntry]] = {}
@@ -484,6 +528,14 @@ class HealthDiaryService:
             ]
             if hidden:
                 lines.append("   " + l10n["health_more"].format(count=hidden))
+        if weight := of("weight"):
+            line = l10n["health_week_weight"].format(average=_average_weight(weight))
+            before = [e for e in await self.dao.for_dates(
+                self.user.id, (first - timedelta(days=7)).isoformat(), (first - timedelta(days=1)).isoformat()
+            ) if e.kind == "weight"]
+            if before:
+                line += " · " + l10n["health_week_weight_before"].format(average=_average_weight(before))
+            lines.append(f"⚖️ {line}")
         if unsorted := of("unsorted"):
             lines.append("❔ " + l10n["health_unsorted_count"].format(count=len(unsorted)))
         return f"{title}\n\n" + "\n".join(lines or [l10n["health_empty"]])
@@ -502,6 +554,22 @@ class HealthDiaryService:
         return f"{l10n['health_exercises_title']}\n\n" + "\n".join(lines)
 
 
+def protein_meals(entries: Sequence[HealthEntry]) -> int:
+    """Meals with a protein product; records minutes apart are one meal."""
+    meals, previous = 0, None
+    for entry in sorted(entries, key=lambda e: e.occurred_at):
+        if any(p.is_protein for p in entry.products):
+            if previous is None or entry.occurred_at - previous > MEAL_GAP:
+                meals += 1
+            previous = entry.occurred_at
+    return meals
+
+
+def _average_weight(entries: Sequence[HealthEntry]) -> str:
+    values = [e.weight_kg for e in entries if e.weight_kg is not None]
+    return f"{sum(values) / len(values):.1f}" if values else "—"
+
+
 def format_duration(seconds: int, l10n: dict[str, Any]) -> str:
     if seconds < 60 or (seconds < 600 and seconds % 60):
         return f"{seconds} {l10n['health_unit_sec']}"
@@ -513,13 +581,29 @@ def format_duration(seconds: int, l10n: dict[str, Any]) -> str:
 
 
 def format_sets(groups: Sequence[HealthExerciseSet | SetGroup], l10n: dict[str, Any]) -> str:
-    parts = []
+    """"60 кг 3×8"; sets typed one by one are joined: "50 кг 12/12/10"."""
+    merged: list[tuple[Optional[float], list[int], list[str]]] = []
     for g in groups:
-        weight = getattr(g, "weight_kg", None)
-        bits = [f"{weight:g} {l10n['health_unit_kg']}"] if weight is not None else []
-        if g.reps:
-            bits.append(f"{g.sets}×{g.reps}" if g.sets and g.sets > 1 else f"×{g.reps}")
-        parts.append(" ".join(bits))
+        weight = g.weight if isinstance(g, SetGroup) else g.weight_kg
+        single = bool(g.reps) and (g.sets or 1) == 1
+        if single and merged and merged[-1][0] == weight and merged[-1][1]:
+            merged[-1][1].append(g.reps)
+        elif single:
+            merged.append((weight, [g.reps], []))
+        else:
+            merged.append((weight, [], [f"{g.sets}×{g.reps}"] if g.reps else []))
+    parts = []
+    for weight, reps, fixed in merged:
+        bits = []
+        if weight is not None:
+            value = f"{abs(weight):g} {l10n['health_unit_kg']}"
+            bits.append(l10n["health_assist"].format(weight=value) if weight < 0 else value)
+        if len(reps) == 1:
+            bits.append(f"×{reps[0]}")
+        elif reps:
+            same = len(set(reps)) == 1
+            bits.append(f"{len(reps)}×{reps[0]}" if same else "/".join(map(str, reps)))
+        parts.append(" ".join(bits + fixed))
     return ", ".join(p for p in parts if p)
 
 
@@ -536,6 +620,7 @@ def export_entries(entries: Sequence[HealthEntry]) -> list[dict[str, Any]]:
         {
             "id": e.id, "kind": e.kind, "raw_text": e.raw_text, "title": e.title,
             "occurred_at": iso(e.occurred_at), "ended_at": iso(e.ended_at), "local_date": e.local_date,
+            "weight_kg": e.weight_kg, "products": [p.title for p in e.products],
             "duration_sec": e.duration_sec, "glasses": e.amount, "portion": e.portion, "is_nap": e.is_nap,
             "sets": [{"weight_kg": s.weight_kg, "sets": s.sets, "reps": s.reps} for s in e.sets],
             "created_at": iso(e.created_at),

@@ -1,0 +1,16 @@
+{
+ "parts": [
+  {
+   "title": "День А",
+   "note": "пример",
+   "exercises": [
+    {"title": "Берпи", "sets": [3, 3], "reps": null, "bodyweight": true},
+    {"title": "Рывок гири", "sets": [3, 4], "reps": [12, 15], "bodyweight": false}
+   ]
+  }
+ ],
+ "products": [
+  {"title": "Тофу", "protein": true, "keywords": "тофу"},
+  {"title": "Лапша с сыром", "protein": false, "keywords": "лапш+сыр"}
+ ]
+}

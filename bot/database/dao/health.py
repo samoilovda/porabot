@@ -3,10 +3,19 @@
 from datetime import datetime
 from typing import Optional, Sequence
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from bot.database.dao.base import BaseDAO
-from bot.database.models import HealthEntry, HealthExerciseSet
+from bot.database.models import (
+    HealthEntry,
+    HealthEntryProduct,
+    HealthExerciseSet,
+    HealthProduct,
+    HealthProgramExercise,
+    HealthProgramPart,
+    HealthWorkout,
+    HealthWorkoutItem,
+)
 
 
 class HealthDAO(BaseDAO[HealthEntry]):
@@ -47,19 +56,79 @@ class HealthDAO(BaseDAO[HealthEntry]):
         )).scalars().all()
 
     async def has_entries(self, user_id: int) -> bool:
-        return (await self.session.execute(
-            select(HealthEntry.id).where(HealthEntry.user_id == user_id).limit(1)
-        )).first() is not None
+        """Anything "Clear all" would take from the diary."""
+        for model in (HealthEntry, HealthProduct, HealthProgramPart):
+            if (await self.session.execute(select(model.id).where(model.user_id == user_id).limit(1))).first():
+                return True
+        return False
 
     async def delete_for_user(self, user_id: int) -> None:
-        owned = select(HealthEntry.id).where(HealthEntry.user_id == user_id)
+        """Everything the diary holds: records, workouts, program, products."""
+        # Children first, spelled out: it must not depend on FK enforcement.
+        for child, column, parent in (
+            (HealthWorkoutItem, HealthWorkoutItem.workout_id, HealthWorkout),
+            (HealthExerciseSet, HealthExerciseSet.entry_id, HealthEntry),
+            (HealthEntryProduct, HealthEntryProduct.entry_id, HealthEntry),
+            (HealthProgramExercise, HealthProgramExercise.part_id, HealthProgramPart),
+        ):
+            owned = select(parent.id).where(parent.user_id == user_id)
+            await self.session.execute(
+                delete(child).where(column.in_(owned)).execution_options(synchronize_session=False)
+            )
+        for model in (HealthWorkout, HealthEntry, HealthProgramPart, HealthProduct):
+            await self.session.execute(
+                delete(model).where(model.user_id == user_id).execution_options(synchronize_session=False)
+            )
+
+    # --- meal plan, training program, workouts ---------------------------
+
+    async def products(self, user_id: int) -> Sequence[HealthProduct]:
+        return (await self.session.execute(
+            select(HealthProduct).where(HealthProduct.user_id == user_id).order_by(HealthProduct.position)
+        )).scalars().all()
+
+    async def replace_products(self, user_id: int, products: Sequence[HealthProduct]) -> None:
+        await self.session.execute(delete(HealthProduct).where(HealthProduct.user_id == user_id))
+        self.session.add_all(products)
+        await self.session.flush()
+
+    async def program(self, user_id: int) -> Sequence[HealthProgramPart]:
+        return (await self.session.execute(
+            select(HealthProgramPart).where(HealthProgramPart.user_id == user_id).order_by(HealthProgramPart.position)
+        )).scalars().all()
+
+    async def active_workout(self, user_id: int, since: datetime) -> Optional[HealthWorkout]:
+        # populate_existing: a deleted record is unlinked by the database.
+        return (await self.session.execute(
+            select(HealthWorkout)
+            .where(
+                HealthWorkout.user_id == user_id, HealthWorkout.finished_at.is_(None),
+                HealthWorkout.started_at > since,
+            )
+            .order_by(HealthWorkout.started_at.desc(), HealthWorkout.id.desc()).limit(1)
+            .execution_options(populate_existing=True)
+        )).scalar_one_or_none()
+
+    async def finish_workouts(self, user_id: int, at: datetime) -> None:
         await self.session.execute(
-            delete(HealthExerciseSet).where(HealthExerciseSet.entry_id.in_(owned))
-            .execution_options(synchronize_session=False)
+            update(HealthWorkout).where(HealthWorkout.user_id == user_id, HealthWorkout.finished_at.is_(None))
+            .values(finished_at=at)
         )
-        await self.session.execute(
-            delete(HealthEntry).where(HealthEntry.user_id == user_id).execution_options(synchronize_session=False)
+
+    async def last_workout_days(self, user_id: int) -> dict[str, str]:
+        """{part title: last day with at least one recorded exercise}."""
+        rows = await self.session.execute(
+            select(HealthWorkout.title, func.max(HealthWorkout.local_date))
+            .join(HealthWorkoutItem, HealthWorkoutItem.workout_id == HealthWorkout.id)
+            .where(HealthWorkout.user_id == user_id, HealthWorkoutItem.entry_id.is_not(None))
+            .group_by(HealthWorkout.title)
         )
+        return {title: day for title, day in rows}
+
+    async def workouts(self, user_id: int) -> Sequence[HealthWorkout]:
+        return (await self.session.execute(
+            select(HealthWorkout).where(HealthWorkout.user_id == user_id).order_by(HealthWorkout.started_at)
+        )).scalars().all()
 
     # --- sleep -----------------------------------------------------------
 

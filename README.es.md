@@ -56,7 +56,7 @@ Repeticiones reconocidas: cada día / mañana / noche, días laborables, fines d
 - **Exportación de datos** — exportación en un toque de todas las tareas, hábitos y eventos de hábitos a JSON
 - **Feed de calendario de solo lectura** — una URL `.ics` personal y revocable para suscribirse en Google/Apple Calendar
 - **Mini App de progreso** — una pequeña Mini App de Telegram con la constancia de tus hábitos y un mapa de calor de cumplimiento
-- **Diario de salud del propietario** — comida, agua, sueño, gimnasio y actividad con una frase o un botón, con resúmenes del día y de la semana; solo existe para `ADMIN_ID`, se analiza con reglas locales y entra en la exportación, en «Borrar todo» y en las copias de seguridad
+- **Diario de salud del propietario** — comida, agua, sueño, gimnasio y actividad con una frase o un botón, con resúmenes del día y de la semana, botones de comida, gimnasia matutina con un toque (un hábito normal), peso corporal y un recorrido por el programa de gimnasio (plan, último resultado, entrada corta `50 12 12 10`) cuyas listas se editan en el chat; solo existe para `ADMIN_ID`, se analiza con reglas locales y entra en la exportación, en «Borrar todo» y en las copias de seguridad
 
 ### General
 

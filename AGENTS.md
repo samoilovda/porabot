@@ -1,6 +1,10 @@
 # Porabot — agent instructions
 
-Telegram bot (aiogram 3, SQLite, APScheduler): reminders and habits, tasks created from one natural-language phrase in ru/en/es/pt. Live bot with real users. **Merging to `main` deploys to production.**
+Telegram bot (aiogram 3, SQLite, APScheduler): reminders and habits, tasks created from one natural-language phrase in ru/en/es/pt, plus the owner's health diary. Live bot with real users. **Merging to `main` deploys to production.**
+
+## Session handoff (NOW.md)
+- Start every session by reading `NOW.md`: current state, live branches, next step.
+- Before you finish, update `NOW.md` in Russian: replace stale lines instead of appending, keep it under ~50 lines, keep its `<!-- board -->` block current (format: `~/Projects/hq/playbook/board.md`), commit it together with your work.
 
 ## Code map
 - `bot/__main__.py` — composition root (config → DB → middlewares → routers → scheduler → polling, heartbeat). No business logic.
@@ -9,6 +13,7 @@ Telegram bot (aiogram 3, SQLite, APScheduler): reminders and habits, tasks creat
 - `bot/handlers/` — routers (`reminders_*.py`, `habits.py`, `commands.py`, `experience.py`, `settings/`, ...).
 - `bot/keyboards/`, `bot/states/` (FSM), `bot/middlewares/` (rate limit, private-chat-only, DB session).
 - `bot/services/` — scheduler, NL `parser.py`, briefs, reports, recovery, cleanup, `webserver.py` (ICS feed + Mini App API), `ui_context.py`.
+- Health diary (`handlers/health*.py`, `services/health_*.py`): owner-only, gated by `services/health_access.py` (`ADMIN_ID`; `0` = no one). Voice notes go through `services/speech.py` to an STT service on the bot's own server or private network only (`STT_URL`); never add a cloud speech API — the host check there is the guard.
 - `bot/lexicon/` — i18n dictionaries `en.py` (reference), `ru.py`, `es.py`, `pt.py`.
 - `bot/utils/` — time, timezone, markdown, pagination, tags helpers.
 - `bot/webapp/` — Telegram Mini App static frontend (`index.html`, `app.js`, `style.css`); see `bot/webapp/AGENTS.md`.
@@ -23,7 +28,7 @@ Current:
 
 Descriptive snapshots, may be stale: `BOT_OVERVIEW.md` (dated 2026-07-16), `ROADMAP.md` (marked outdated in its header).
 
-Historical — do not read unless the task names them: `docs/audits/*` (dated audits, `REWORK_PLAN_*`), `docs/plans/*` (executed plans).
+Historical — do not read unless the task names them: `docs/audits/*` (dated audits, `REWORK_PLAN_*`), `docs/plans/*` (executed plans), `docs/reviews/*` (dated reviews).
 
 Precedence when sources disagree: code and tests > `.github/workflows/deploy.yml` > `DEPLOYMENT.md` > `README.md` > snapshots.
 

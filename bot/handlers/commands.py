@@ -11,8 +11,11 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
 
+from bot.database.dao.health import HealthDAO
 from bot.database.dao.user import UserDAO
 from bot.database.models import User
+from bot.handlers.health import morning_from_link
+from bot.handlers.health_common import HealthOwnerFilter
 from bot.keyboards.inline import get_language_selection_keyboard, get_timezone_keyboard
 from bot.keyboards.reply import get_main_menu_keyboard
 from bot.lexicon import SUPPORTED_LANGUAGES, get_l10n
@@ -20,6 +23,17 @@ from bot.utils.markdown import escape_markdown
 
 router = Router(name="commands")
 logger = logging.getLogger(__name__)
+
+
+@router.message(CommandStart(deep_link=True, magic=F.args == "morning"), HealthOwnerFilter())
+async def cmd_start_morning(
+    message: Message, state: FSMContext, user: User, health_dao: HealthDAO, l10n: dict[str, Any]
+) -> None:
+    """The owner's morning timer links here when it ends. Anyone else gets the
+    ordinary /start below, since HealthOwnerFilter lets the update fall through."""
+    if user.language is None:
+        return await cmd_start(message, state, user, l10n)
+    await morning_from_link(message, state, user, health_dao, l10n)
 
 
 @router.message(CommandStart())

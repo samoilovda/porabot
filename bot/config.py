@@ -56,6 +56,15 @@ class Settings(BaseSettings):
     # Empty: health_defaults.json in the directory of the SQLite database.
     HEALTH_DEFAULTS_FILE: str = ""
 
+    # Speech recognition for voice notes in the owner's health diary: an
+    # OpenAI-compatible /v1/audio/transcriptions endpoint on the bot's own
+    # server. Personal data: bot/services/speech.py refuses any host that is
+    # not loopback, a private address or a bare container name. Empty: voice
+    # notes in the diary are answered with "not configured".
+    STT_URL: str = ""
+    STT_TOKEN: str = ""
+    STT_MODEL: str = ""
+
     # --- Web server (4.4/4.6) ---
     # aiohttp server run as an asyncio task alongside the long-polling loop
     # (see bot/services/webserver.py, wired up in bot/__main__.py). Serves

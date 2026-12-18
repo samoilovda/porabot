@@ -16,7 +16,10 @@ How the diary and one-phrase reminders stay apart:
 Inline buttons work in any state and never switch the mode on by themselves.
 """
 
+import logging
+import re
 from datetime import date, datetime, timedelta, timezone
+from io import BytesIO
 from typing import Any, Optional
 
 from aiogram import F, Router
@@ -42,6 +45,7 @@ from bot.handlers.reminders_wizard import (
 )
 from bot.keyboards import health as kb
 from bot.lexicon import MENU_BUTTON_TEXTS_BY_KEY
+from bot.services import speech
 from bot.services.health_access import gym_screen_url
 from bot.services.health_diary import ICONS, HealthDiaryService, Saved, format_day
 from bot.services.health_gym import GymService
@@ -51,6 +55,8 @@ from bot.services.health_weekly import WeeklySummary
 from bot.services.scheduler import SchedulerService
 from bot.states.health import HealthDiary, is_health_state
 from bot.utils.telegram import safe_edit_text
+
+logger = logging.getLogger(__name__)
 
 router = Router(name="health")
 router.message.filter(HealthOwnerFilter())
@@ -238,6 +244,53 @@ async def _finish_edit(
     await service.dao.session.commit()
     await resume_mode(state, service)
     await reply(message, (text, kb.entry_keyboard(entry, l10n)))
+
+
+# ---------------------------------------------------------------------------
+# Voice notes: recognised on this server, then read like a typed phrase
+# ---------------------------------------------------------------------------
+
+_SENTENCE_END_RE = re.compile(r"(?<=[^\d\s])[.!?…]+(?:\s+|$)")
+_VOICE_LANGS = ("ru", "en", "es", "pt")
+
+
+def transcript_lines(text: str) -> str:
+    """Whisper writes sentences; the diary reads one record per line."""
+    return "\n".join(line.strip() for line in _SENTENCE_END_RE.split(text) if line.strip())
+
+
+@router.message(
+    StateFilter(None, HealthDiary.active, HealthDiary.training), F.voice | F.audio, ~F.forward_origin
+)
+async def voice_in_diary(message: Message, user: User, health_dao: HealthDAO, l10n: dict[str, Any]) -> None:
+    """A voice note from the owner, in diary mode or outside any flow. The
+    bot has no other use for voice, so it needs no mode; it does not switch
+    the mode on either."""
+    media = message.voice or message.audio
+    if not speech.is_configured():
+        await message.answer(l10n["health_voice_off"], parse_mode=None)
+        return
+    if (media.duration or 0) > speech.MAX_VOICE_SEC:
+        await message.answer(l10n["health_voice_too_long"], parse_mode=None)
+        return
+    progress = await message.answer(l10n["health_voice_listening"], parse_mode=None)
+    try:
+        buffer = BytesIO()
+        await message.bot.download(media, destination=buffer)
+        name = getattr(media, "file_name", None) or "voice.ogg"
+        language = user.language if user.language in _VOICE_LANGS else None
+        heard = await speech.transcribe(buffer.getvalue(), name, language)
+    except Exception as exc:  # network, Telegram download or the service itself
+        logger.warning("voice note not recognised: %s", type(exc).__name__)
+        await safe_edit_text(progress, l10n["health_voice_failed"], parse_mode=None)
+        return
+    phrase = transcript_lines(heard)
+    if not phrase:
+        await safe_edit_text(progress, l10n["health_voice_empty"], parse_mode=None)
+        return
+    text, markup = await _record(HealthDiaryService(health_dao, user), phrase, l10n)
+    heard_line = l10n["health_voice_heard"].format(text=heard)
+    await safe_edit_text(progress, f"{heard_line}\n\n{text}", reply_markup=markup, parse_mode=None)
 
 
 @router.message(StateFilter(HealthDiary), ~F.text, ~F.pinned_message)
@@ -462,6 +515,16 @@ async def cb_remove(
         await health_dao.session.commit()
         text = l10n["health_deleted"]
     await show(callback, (text, kb.home_only_keyboard(l10n)))
+
+
+@router.callback_query(EntryAction("ok"))
+async def cb_confirm(
+    callback: CallbackQuery, entry: Optional[HealthEntry], user: User, health_dao: HealthDAO, l10n: dict[str, Any]
+):
+    if entry is None:
+        return await _missing(callback, l10n)
+    text = HealthDiaryService(health_dao, user).describe(entry, l10n)
+    await show(callback, (f"{text}\n\n{l10n['health_confirmed']}", kb.home_only_keyboard(l10n)))
 
 
 @router.callback_query(EntryAction("por", "sh", "k"))

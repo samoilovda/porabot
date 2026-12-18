@@ -67,6 +67,14 @@ def saved_keyboard(entry: HealthEntry, l10n: dict[str, Any], *, status: str = "n
             rows.append([_b(l10n["health_btn_bed_now"], "hd:bednow")])
         rows += _shift_rows(entry, l10n)
         rows.append(_sleep_time_row(entry, l10n))
+    if entry.kind == "food" and status == "new":
+        # Food is often dictated: confirm, fix or drop what was understood.
+        rows.append([
+            _b(l10n["health_btn_right"], f"hd:ok:{entry.id}"),
+            _b(l10n["health_btn_fix"], f"hd:e:{entry.id}"),
+            _b(l10n["health_btn_cancel"], f"hd:undo:{entry.id}"),
+        ])
+        return InlineKeyboardMarkup(inline_keyboard=rows + [_home(l10n)])
     last = [_b(l10n["health_btn_edit"], f"hd:e:{entry.id}")]
     if status in ("new", "closed"):
         last.insert(0, _b(l10n["health_btn_undo"], f"hd:undo:{entry.id}"))

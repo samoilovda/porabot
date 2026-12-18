@@ -10,12 +10,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.base import StorageKey
-from aiogram.types import CallbackQuery, Chat, Message, Update
+from aiogram.types import CallbackQuery, Chat, Message, Update, Voice
 from aiogram.types import User as TgUser
 from sqlalchemy import select
 
 import bot.handlers as handlers_pkg
 import bot.handlers.reminders_wizard as reminders_wizard
+import bot.services.speech as speech
 from bot.__main__ import _set_bot_commands
 from bot.config import config
 from bot.database.engine import create_engine, create_session_maker, init_db
@@ -44,7 +45,8 @@ class App:
         self.sent.append(method)
         if type(method).__name__ in ("SendMessage", "EditMessageText"):
             self._ids += 1
-            return Message(message_id=self._ids, date=datetime.now(timezone.utc), chat=Chat(id=1, type="private"))
+            sent = Message(message_id=self._ids, date=datetime.now(timezone.utc), chat=Chat(id=1, type="private"))
+            return sent.as_(self.bot)
         return True
 
     async def _feed(self, update: Update) -> list:
@@ -61,6 +63,11 @@ class App:
 
     async def text(self, text: str, user_id: int = OWNER, **kwargs) -> str:
         await self._feed(Update(update_id=1, message=self._message(user_id, text=text, **kwargs)))
+        return self.out()
+
+    async def voice(self, user_id: int = OWNER, duration: int = 4) -> str:
+        voice = Voice(file_id="f", file_unique_id="u", duration=duration)
+        await self._feed(Update(update_id=1, message=self._message(user_id, voice=voice)))
         return self.out()
 
     async def tap(self, data: str, user_id: int = OWNER) -> str:
@@ -349,3 +356,65 @@ async def test_export_button_includes_the_diary(app) -> None:
     await app.tap("settings_export_data")
     [document] = [m.document for m in app.sent if type(m).__name__ == "SendDocument"]
     assert '"raw_text": "гречка"' in document.data.decode()
+
+
+# --- voice notes -------------------------------------------------------------
+
+@pytest.fixture
+def stt(monkeypatch):
+    """A local speech service that "hears" whatever the test sets."""
+    monkeypatch.setattr(config, "STT_URL", "http://127.0.0.1:8765/v1/audio/transcriptions")
+    monkeypatch.setattr(Bot, "download", AsyncMock())
+    heard = AsyncMock(return_value="Съел гречку с курицей и салат.")
+    monkeypatch.setattr(speech, "transcribe", heard)
+    return heard
+
+
+async def test_voice_note_becomes_a_meal_to_confirm(app, stt) -> None:
+    answer = await app.voice()
+    [entry] = await app.rows()
+    assert (entry.kind, entry.title) == ("food", "Съел гречку с курицей и салат")
+    assert "гречку с курицей и салат" in answer
+    buttons = app.buttons()
+    assert buttons[f"hd:ok:{entry.id}"] == L10N["health_btn_right"]
+    assert buttons[f"hd:e:{entry.id}"] == L10N["health_btn_fix"]
+    assert buttons[f"hd:undo:{entry.id}"] == L10N["health_btn_cancel"]
+    assert await app.state() is None  # a voice note does not switch the mode on
+    assert L10N["health_confirmed"] in await app.tap(f"hd:ok:{entry.id}")
+    assert len(await app.rows()) == 1
+
+
+async def test_voice_note_cancel_removes_the_meal(app, stt) -> None:
+    stt.return_value = "Вчера вечером съел пиццу"
+    await app.voice()
+    [entry] = await app.rows()
+    assert entry.kind == "food"
+    await app.tap(f"hd:undo:{entry.id}")
+    assert await app.rows() == []
+
+
+async def test_typed_meal_gets_the_same_buttons(app) -> None:
+    await app.text(DIARY)
+    await app.text("в обед гречка с курицей")
+    [entry] = await app.rows()
+    assert {f"hd:ok:{entry.id}", f"hd:e:{entry.id}", f"hd:undo:{entry.id}"} <= set(app.buttons())
+
+
+async def test_voice_note_without_a_local_service(app, monkeypatch) -> None:
+    monkeypatch.setattr(config, "STT_URL", "")
+    assert L10N["health_voice_off"] in await app.voice()
+    assert await app.rows() == []
+
+
+async def test_voice_note_failure_and_silence(app, stt) -> None:
+    stt.side_effect = speech.SpeechError("down")
+    assert L10N["health_voice_failed"] in await app.voice()
+    stt.side_effect, stt.return_value = None, "  "
+    assert L10N["health_voice_empty"] in await app.voice()
+    assert L10N["health_voice_too_long"] in await app.voice(duration=speech.MAX_VOICE_SEC + 1)
+    assert await app.rows() == []
+
+
+async def test_strangers_voice_is_not_recognised(app, stt) -> None:
+    assert L10N["health_voice_listening"] not in await app.voice(STRANGER)
+    stt.assert_not_awaited()

@@ -533,6 +533,7 @@ RU: dict[str, Any] = {
     'health_habit_food': '🍽 Записать еду',
     'health_btn_food': '🍽 Еда',
     'health_btn_gym': '🏋️ Зал',
+    'health_btn_gym_screen': '🏋️ Экран зала',
     'health_btn_gym_back': '‹ К тренировке',
     'health_btn_gym_same': '🔁 Как в прошлый раз',
     'health_btn_gym_later': '⏳ Занят, позже',

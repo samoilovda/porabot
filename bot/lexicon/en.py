@@ -533,6 +533,7 @@ EN: dict[str, Any] = {
     'health_habit_food': '🍽 Log meals',
     'health_btn_food': '🍽 Food',
     'health_btn_gym': '🏋️ Gym',
+    'health_btn_gym_screen': '🏋️ Gym screen',
     'health_btn_gym_back': '‹ Back to workout',
     'health_btn_gym_same': '🔁 Same as last time',
     'health_btn_gym_later': '⏳ Busy, later',

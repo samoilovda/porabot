@@ -239,14 +239,12 @@ async def render_list(message, dao, user, l10n, context, page, *, edit=True, und
     )
     if payload["kind"] == "habits":
         builder.row(_button(l10n["add_habit"], "habit_back_dash"))
-        from bot.config import config
+        from bot.services.health_access import mini_app_url
 
-        if config.MINI_APP_URL:
+        if url := mini_app_url(user.id):
             from aiogram.types import InlineKeyboardButton, WebAppInfo
 
-            builder.row(
-                InlineKeyboardButton(text=l10n["btn_open_mini_app"], web_app=WebAppInfo(url=config.MINI_APP_URL))
-            )
+            builder.row(InlineKeyboardButton(text=l10n["btn_open_mini_app"], web_app=WebAppInfo(url=url)))
     else:
         builder.row(
             _button(l10n["btn_filter"], "tasks_filter_menu"),

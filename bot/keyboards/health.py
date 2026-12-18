@@ -3,7 +3,7 @@
 from datetime import date, timedelta
 from typing import Any, Optional, Sequence
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 from bot.database.models import HealthEntry, HealthProduct, HealthProgramPart, HealthWorkout, HealthWorkoutItem
 from bot.services.health_parser import KINDS
@@ -19,15 +19,25 @@ def _home(l10n: dict[str, Any]) -> list[InlineKeyboardButton]:
     return [_b(l10n["health_btn_home"], "hd:home")]
 
 
-def home_keyboard(l10n: dict[str, Any], *, writing: bool, morning_done: bool = False) -> InlineKeyboardMarkup:
+def gym_screen_button(url: str, l10n: dict[str, Any]) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=l10n["health_btn_gym_screen"], web_app=WebAppInfo(url=url))
+
+
+def home_keyboard(
+    l10n: dict[str, Any], *, writing: bool, morning_done: bool = False, gym_url: str = ""
+) -> InlineKeyboardMarkup:
+    """*gym_url*: the gym screen of the Mini App, shown next to the gym in the chat."""
+    gym, reminders, undo = (
+        _b(l10n["health_btn_gym"], "hd:gym"), _b(l10n["health_btn_reminders"], "hd:habits"),
+        _b(l10n["health_btn_undo_last"], "hd:undolast"),
+    )
     rows = [
         [_b(l10n["health_btn_water"], "hd:water"), _b(l10n["health_btn_food"], "hd:food")],
         [_b(l10n["health_btn_bed"], "hd:bed"), _b(l10n["health_btn_up"], "hd:up")],
         [_b(l10n["health_btn_morning_undo"], "hd:morning:undo") if morning_done
          else _b(l10n["health_btn_morning"], "hd:morning:done")],
         [_b(l10n["health_btn_day"], "hd:day"), _b(l10n["health_btn_week"], "hd:week")],
-        [_b(l10n["health_btn_gym"], "hd:gym"), _b(l10n["health_btn_reminders"], "hd:habits")],
-        [_b(l10n["health_btn_undo_last"], "hd:undolast")],
+        *([[gym, gym_screen_button(gym_url, l10n)], [reminders, undo]] if gym_url else [[gym, reminders], [undo]]),
         [_b(l10n["health_btn_close"], "hd:close") if writing else _b(l10n["health_btn_write"], "hd:write")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -155,9 +165,12 @@ def gym_back_row(l10n: dict[str, Any]) -> list[InlineKeyboardButton]:
 
 
 def gym_menu_keyboard(
-    parts: Sequence[HealthProgramPart], workout: Optional[HealthWorkout], l10n: dict[str, Any], *, can_add: bool
+    parts: Sequence[HealthProgramPart], workout: Optional[HealthWorkout], l10n: dict[str, Any], *, can_add: bool,
+    gym_url: str = "",
 ) -> InlineKeyboardMarkup:
     rows = [gym_back_row(l10n)] if workout else []
+    if gym_url:
+        rows.append([gym_screen_button(gym_url, l10n)])
     rows += [[_b(f"▶️ {p.title}", f"hd:g:start:{p.id}"), _b("✏️", f"hd:ed:{p.id}")] for p in parts]
     if can_add:
         rows.append([_b(l10n["health_btn_gym_add"], "hd:ed:new")])

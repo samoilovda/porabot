@@ -129,3 +129,12 @@ async def test_scores_endpoint_values_unchanged_by_batching(session_pool, client
 
     actual = {h["id"]: h["score"] for h in payload["habits"]}
     assert actual == expected
+
+
+@pytest.fixture(autouse=True)
+def _web_open_to_everyone(monkeypatch):
+    """These checks are about the feature itself; MINI_APP_OWNER_ONLY (on by
+    default) is covered in test_gym_miniapp.py."""
+    from bot.config import config
+
+    monkeypatch.setattr(config, "MINI_APP_OWNER_ONLY", False)

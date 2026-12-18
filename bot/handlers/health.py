@@ -42,6 +42,7 @@ from bot.handlers.reminders_wizard import (
 )
 from bot.keyboards import health as kb
 from bot.lexicon import MENU_BUTTON_TEXTS_BY_KEY
+from bot.services.health_access import gym_screen_url
 from bot.services.health_diary import ICONS, HealthDiaryService, Saved, format_day
 from bot.services.health_gym import GymService
 from bot.services.health_morning import MorningExercise
@@ -65,7 +66,8 @@ async def _home_screen(service: HealthDiaryService, state: FSMContext, l10n: dic
     writing = is_health_state(await state.get_state())
     hint = l10n["health_mode_on"] if writing else l10n["health_mode_off"]
     return f"{await service.today_brief(l10n)}\n\n{hint}", kb.home_keyboard(
-        l10n, writing=writing, morning_done=await MorningExercise(service).done_today()
+        l10n, writing=writing, morning_done=await MorningExercise(service).done_today(),
+        gym_url=gym_screen_url(service.user.id),
     )
 
 

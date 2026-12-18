@@ -233,7 +233,8 @@ The bot can also run a small HTTP server, alongside long polling, for two
 optional features:
 
 - the per-user `.ics` calendar feed
-- the Telegram Mini App (progress heatmap / habit scores)
+- the Telegram Mini App (progress heatmap / habit scores) and the owner's
+  gym screen at `/miniapp/gym`
 
 This is **off by default**. Opening an HTTP port is a deliberate choice, not
 something that should happen automatically after an upgrade. To turn it on,
@@ -243,7 +244,15 @@ add to `/opt/porabot/.env`:
 WEB_SERVER_ENABLED=true
 PUBLIC_BASE_URL=https://porabot.example.com
 MINI_APP_URL=https://porabot.example.com/miniapp   # only if you use the Mini App
+# MINI_APP_OWNER_ONLY=true   # default: only ADMIN_ID sees the Mini App, the .ics feed and their API
 ```
+
+`MINI_APP_OWNER_ONLY` (default `true`): the Mini App buttons and the `.ics`
+feed button are shown to `ADMIN_ID` only, and the server answers the Mini
+App API (403) and the feed (404) for nobody else. Set it to `false` to open
+them to every user. The gym screen (`<MINI_APP_URL>/gym`, button "🏋️ Gym
+screen" in the health diary) is the owner's either way. Its "Technique"
+buttons open `https://fit.samoilov.icu/#<exercise>` in the external browser.
 
 `WEB_SERVER_HOST` defaults to `127.0.0.1` — the process binds to localhost
 only, on the assumption that something else (a reverse proxy) terminates TLS

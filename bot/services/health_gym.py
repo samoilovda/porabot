@@ -5,6 +5,7 @@ on the load. The current exercise is stored with the workout, so a restart or
 a detour through the menu loses nothing.
 """
 
+import re
 from datetime import date, timedelta
 from typing import Any, Optional, Sequence
 
@@ -21,6 +22,36 @@ from bot.services.health_products import plan_text, program_of
 
 # An unfinished workout older than this is over, whatever was pressed.
 WORKOUT_TTL = timedelta(hours=6)
+
+# Exercise pages of the technique site (fit.samoilov.icu/#<id>), by the exact
+# title an exercise has in the program (compared as title_key). No fuzzy
+# matching: an exercise missing here simply has no "Technique" button.
+TECHNIQUE_IDS = {
+    "подтягивания": "pullup",
+    "тяга вертикального блока": "pulldown",
+    "тяга горизонтального блока": "row",
+    "шраги сидя": "shrug",
+    "разведение на заднюю дельту в бабочке": "reardelt",
+    "гиперэкстензия": "hyper",
+    "сгибания ног": "legcurl",
+    "жим в хаммере на верх груди": "inclinepress",
+    "жим узким хватом в смите": "smith",
+    "жим в хаммере на плечи": "shoulderpress",
+    "махи гантелей через стороны": "lateral",
+    "пресс": "crunch",
+    "жим ногами узкой постановкой": "legpress",
+    "сведение ног": "adduction",
+}
+
+
+def technique_id(title: str) -> Optional[str]:
+    """The site's id for this exercise: the exact title, or the exact title
+    once a trailing note in brackets is dropped ("… (прямая, обратный хват)")."""
+    key = title_key(title)
+    if key in TECHNIQUE_IDS:
+        return TECHNIQUE_IDS[key]
+    bare = re.sub(r"\s*\([^()]*\)$", "", key)
+    return TECHNIQUE_IDS.get(bare) if bare != key else None
 
 
 def is_open(item: HealthWorkoutItem) -> bool:
@@ -99,6 +130,18 @@ class GymService:
             self.advance(workout)
         await self.dao.session.flush()
         return item
+
+    async def record_set(
+        self, workout: HealthWorkout, item: HealthWorkoutItem, weight: Optional[float], reps: int
+    ) -> None:
+        """One set marked on the gym screen: the same record as "50 12" typed
+        in the chat while this exercise is on screen."""
+        workout.current = item.position
+        item.skipped = False
+        await self._add(item, [SetGroup(weight, 1, reps)])
+        if sets_done(item) >= item.sets_max:
+            self.advance(workout)
+        await self.dao.session.flush()
 
     async def _add(self, item: HealthWorkoutItem, groups: Sequence[SetGroup]) -> None:
         if item.entry is None:
@@ -198,6 +241,55 @@ class GymService:
             title = f"{part.title} ({part.note})" if part.note else part.title
             lines.append(l10n["health_gym_part_row"].format(title=title, date=last))
         return "\n".join(lines)
+
+
+def _expanded(sets: Sequence[HealthExerciseSet]) -> list[dict[str, Any]]:
+    """Set by set: "3×10" typed in the chat is three rows on the screen."""
+    return [
+        {"weight": s.weight_kg, "reps": s.reps} for s in sets for _ in range(max(1, s.sets or 1))
+    ]
+
+
+async def screen_state(gym: GymService, l10n: dict[str, Any]) -> dict[str, Any]:
+    """Everything the gym screen of the Mini App shows, as JSON-ready data."""
+    parts = await gym.program()
+    days = await gym.dao.last_workout_days(gym.user.id)
+    workout = await gym.active()
+
+    async def exercise(e: Any) -> dict[str, Any]:
+        previous = await gym.previous(e)
+        return {
+            "title": e.title, "plan": plan_text(e, l10n), "sets_min": e.sets_min, "sets_max": e.sets_max,
+            "reps_min": e.reps_min, "reps_max": e.reps_max, "bodyweight": e.is_bodyweight,
+            "technique": technique_id(e.title),
+            "previous": gym.diary._last_time(previous, l10n) if previous else l10n["health_first_time"],
+            "previous_sets": [row for entry in previous for row in _expanded(entry.sets)],
+        }
+
+    state: dict[str, Any] = {
+        "parts": [
+            {
+                "id": p.id, "title": p.title, "note": p.note,
+                "last": format_day(date.fromisoformat(days[p.title]), l10n) if p.title in days else None,
+                "exercises": [await exercise(e) for e in p.exercises],
+            }
+            for p in parts
+        ],
+        "workout": None,
+    }
+    if workout is not None:
+        state["workout"] = {
+            "id": workout.id, "title": workout.title,
+            "part_id": next((p.id for p in parts if p.title == workout.title), None),
+            "items": [
+                {
+                    "id": i.id, "position": i.position, "skipped": i.skipped,
+                    "sets": _expanded(i.entry.sets) if i.entry else [], **await exercise(i),
+                }
+                for i in workout.items
+            ],
+        }
+    return state
 
 
 def export_plan(

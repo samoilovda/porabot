@@ -436,7 +436,7 @@ async def _set_bot_commands(bot: Bot) -> None:
                 logger.warning("Failed to set the owner's bot commands: %s", e)
 
 
-async def _start_web_server_if_enabled(session_pool):
+async def _start_web_server_if_enabled(session_pool, bot=None):
     """fix(1.1): opening an HTTP port is opt-in (WEB_SERVER_ENABLED), not a
     side effect of upgrading an existing install. Returns the runner if
     started, None otherwise — callers must skip cleanup() when None."""
@@ -447,7 +447,7 @@ async def _start_web_server_if_enabled(session_pool):
         "Web server enabled, binding %s:%s", config.WEB_SERVER_HOST, config.WEB_SERVER_PORT
     )
     web_app = create_app(
-        session_pool, bot_token=config.BOT_TOKEN.get_secret_value(), trusted_proxy=config.TRUSTED_PROXY
+        session_pool, bot_token=config.BOT_TOKEN.get_secret_value(), trusted_proxy=config.TRUSTED_PROXY, bot=bot
     )
     return await start_web_server(web_app, config.WEB_SERVER_HOST, config.WEB_SERVER_PORT)
 
@@ -670,7 +670,7 @@ async def main() -> None:
     # Opt-in via WEB_SERVER_ENABLED (see bot/config.py) — opening an HTTP
     # port is a deliberate deployment decision, not a side effect of
     # upgrading an existing install.
-    web_runner = await _start_web_server_if_enabled(session_pool)
+    web_runner = await _start_web_server_if_enabled(session_pool, bot)
     if web_runner is not None:
         # 3.1: same reasoning as cleanup_rate_limit_hits above, applied to
         # the HTTP-route IP rate limiter (bot/services/webserver.py) —

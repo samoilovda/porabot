@@ -60,6 +60,9 @@ class MorningExercise:
             )
 
     async def days(self, first: str, last: str) -> int:
+        return len(await self.morning_days(first, last))
+
+    async def morning_days(self, first: str, last: str) -> set[str]:
         titles = _titles()
         events = await self.events.get_events_in_range(self.user.id, first, last)
-        return len({e.local_date for e in events if e.outcome == "done" and e.habit_text in titles})
+        return {e.local_date for e in events if e.outcome == "done" and e.habit_text in titles}

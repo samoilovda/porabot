@@ -42,6 +42,7 @@ from bot.services.delete_cleanup import setup_delete_cleanup
 from bot.services.fsm_storage import SQLAlchemyFSMStorage, cleanup_stale_fsm_state
 from bot.services.habit_reports import setup_habit_reports
 from bot.services.habit_sweeper import setup_habit_sweeper
+from bot.services.health_weekly import setup_health_summary
 from bot.services.missed_recovery import setup_missed_task_recovery
 from bot.services.retention_cleanup import setup_retention_cleanup
 from bot.services.scheduler import (
@@ -540,6 +541,7 @@ async def main() -> None:
     setup_missed_task_recovery(scheduler)
     setup_habit_sweeper(scheduler)
     setup_habit_reports(scheduler)
+    setup_health_summary(scheduler)
     setup_delete_cleanup(scheduler)
     setup_retention_cleanup(scheduler)
     scheduler.add_job(

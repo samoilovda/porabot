@@ -169,3 +169,19 @@ def test_clock_input(text, expected) -> None:
 
 def test_undo_words() -> None:
     assert is_undo("Отмена") and is_undo("удали последнюю запись") and not is_undo("отменить встречу")
+
+
+@pytest.mark.parametrize(
+    "text, at",
+    [
+        ("в обед съел гречку с курицей", datetime(2026, 12, 18, 14, 0)),
+        ("на завтрак овсянка", datetime(2026, 12, 18, 9, 0)),
+        ("на ужин салат", None),  # said before dinner time: eaten now
+        ("вчера вечером съел гречку с курицей и салат", datetime(2026, 12, 17, 20, 0)),
+        ("вчера в обед суп", datetime(2026, 12, 17, 14, 0)),
+        ("съел то, что осталось", None),
+    ],
+)
+async def test_meal_time_words(text, at) -> None:
+    entry = await one(text)
+    assert (entry.kind, entry.at) == ("food", at)

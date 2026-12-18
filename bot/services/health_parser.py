@@ -78,7 +78,7 @@ _MEAL_RE = re.compile(
     r"^(?:на\s+)?(?:завтрак|обед|ужин|полдник|перекус|позавтракал|пообедал|поужинал|перекусил"
     r"|(?:я\s+)?(?:по|съ)?ел[аи]?\b|breakfast|lunch|dinner|snack|ate\b)"
 )
-_MEAL_ANYWHERE_RE = re.compile(r"\b(?:завтрак|обед|ужин|полдник|перекус)\b")
+_MEAL_ANYWHERE_RE = re.compile(r"\b(?:завтрак|обед|ужин|полдник|перекус|(?:съ|по)ел[аи]?|покушал[аи]?)\b")
 _MEAL_HOURS = ((r"завтрак|breakfast", 9), (r"обед|lunch", 14), (r"ужин|dinner", 20))
 _FOOD_RE = re.compile(
     r"\b(?:каш[аиуе]|овсян|греч|рис(?:а|ом)?\b|яйц|яиц|яичн|омлет|суп|борщ|щи\b|бульон|куриц|курин|мяс|говядин|свинин"
@@ -127,6 +127,9 @@ _DAY_RE = re.compile(r"\b(позавчера|вчера|сегодня|yesterday
 _DAY_OFFSETS = {"позавчера": -2, "вчера": -1, "yesterday": -1, "сегодня": 0, "today": 0}
 _PART_RE = re.compile(r"\b(утром|днем|вечером|ночью)\b")
 _PART_HOURS = {"утром": 9, "днем": 14, "вечером": 20, "ночью": 2}
+# "в обед", "на завтрак", "за ужином": the usual hour of that meal.
+_MEAL_TIME_RE = re.compile(r"\b(?:в|во|на|за|at|for)\s+(завтрак|обед|ужин|breakfast|lunch|dinner)\w*")
+_MEAL_TIME_HOURS = {"завтрак": 9, "breakfast": 9, "обед": 14, "lunch": 14, "ужин": 20, "dinner": 20}
 _DURATION_RE = re.compile(
     r"(?<![\d.])(\d{1,2}(?:\.\d{1,2})?)\s*(?:часов|часа|час|ч|hours?|hrs?|h)\b\.?(?:\s*(?:и\s*)?(\d{1,2})\s*(?:минут\w*|мин|м|min\w*|m)\b\.?)?"
     r"|(?<![\d.])(\d{1,3})\s*(?:минут\w*|мин|min\w*)\b\.?"
@@ -260,6 +263,13 @@ def _take_moment(phrase: _Phrase, now: datetime) -> Optional[datetime]:
         if moment - now <= timedelta(hours=3):
             return None
         raise _FutureTime
+    # The meal word stays in the title: "на ужин рыба".
+    if meal := _MEAL_TIME_RE.search(phrase.norm):
+        moment = (now + timedelta(days=offset or 0)).replace(
+            hour=_MEAL_TIME_HOURS[meal.group(1)], minute=0, second=0, microsecond=0
+        )
+        # "на ужин" said before dinner time is a meal eaten now.
+        return moment if moment <= now else None
     if offset:
         hour = next((h for words, h in _MEAL_HOURS if re.search(words, phrase.norm)), 12)
         return (now + timedelta(days=offset)).replace(hour=hour, minute=0, second=0, microsecond=0)

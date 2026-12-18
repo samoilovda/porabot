@@ -584,3 +584,17 @@ async def test_paused_morning_exercise_is_not_marked(app) -> None:  # noqa: F811
 async def test_stranger_cannot_mark_morning_exercise(app) -> None:  # noqa: F811
     await app.tap("hd:morning:done", STRANGER)
     assert await app.rows(Reminder) == []
+
+
+async def test_timer_link_marks_morning_exercise(app) -> None:  # noqa: F811
+    await app.text("/start morning")
+    assert "hd:morning:undo" in app.buttons()
+    [event] = await app.rows(HabitEvent)
+    assert event.outcome == "done"
+    await app.text("/start morning")  # the link opened twice marks once
+    assert len(await app.rows(HabitEvent)) == 1
+
+
+async def test_timer_link_is_plain_start_for_a_stranger(app) -> None:  # noqa: F811
+    await app.text("/start morning", STRANGER)
+    assert await app.rows(Reminder) == [] and await app.rows(HabitEvent) == []

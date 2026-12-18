@@ -304,6 +304,24 @@ async def cb_morning(
     await show(callback, await _home_screen(service, state, l10n))
 
 
+async def morning_from_link(
+    message: Message, state: FSMContext, user: User, health_dao: HealthDAO, l10n: dict[str, Any]
+) -> None:
+    """`/start morning`: the "Mark in Porabot" link at the end of the morning
+    timer on fit.samoilov.icu. Same as the diary's "done" button."""
+    service = HealthDiaryService(health_dao, user)
+    morning = MorningExercise(service)
+    try:
+        changed = await morning.mark(l10n)
+    except ReminderValidationError as error:
+        await message.answer(user_message(error, l10n))
+        return
+    if not changed and not await morning.done_today():
+        await message.answer(l10n["health_morning_paused"])
+        return
+    await reply(message, await _home_screen(service, state, l10n))
+
+
 @router.callback_query(F.data.in_({"hd:bed", "hd:bednow", "hd:up"}))
 async def cb_sleep(callback: CallbackQuery, user: User, health_dao: HealthDAO, l10n: dict[str, Any]):
     service = HealthDiaryService(health_dao, user)

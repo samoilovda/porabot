@@ -47,6 +47,7 @@ from bot.services.health_diary import ICONS, HealthDiaryService, Saved, format_d
 from bot.services.health_gym import GymService
 from bot.services.health_morning import MorningExercise
 from bot.services.health_parser import KINDS, is_undo, parse_clock_input
+from bot.services.health_weekly import WeeklySummary
 from bot.services.scheduler import SchedulerService
 from bot.states.health import HealthDiary, is_health_state
 from bot.utils.telegram import safe_edit_text
@@ -385,7 +386,7 @@ def _day_arg(callback: CallbackQuery, today: date) -> Optional[date]:
     return day if date(2000, 1, 1) <= day <= today else None
 
 
-@router.callback_query(F.data.regexp(r"^hd:(day|week|list)(:|$)"))
+@router.callback_query(F.data.regexp(r"^hd:(day|week|list|sum)(:|$)"))
 async def cb_period(callback: CallbackQuery, user: User, health_dao: HealthDAO, l10n: dict[str, Any]):
     service = HealthDiaryService(health_dao, user)
     parts = callback.data.split(":")
@@ -395,6 +396,9 @@ async def cb_period(callback: CallbackQuery, user: User, health_dao: HealthDAO, 
         return await callback.answer(l10n["invalid_action"], show_alert=True)
     if parts[1] == "list":
         return await show(callback, await _records_screen(service, day, int(page), l10n))
+    if parts[1] == "sum":
+        text = await WeeklySummary(service).text(l10n, day) or l10n["health_empty"]
+        return await show(callback, (text, kb.summary_keyboard(day, l10n)))
     if parts[1] == "day":
         text = await service.day_text(day, l10n)
     else:

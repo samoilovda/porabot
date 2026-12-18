@@ -121,7 +121,15 @@ def period_keyboard(action: str, day: date, today: date, l10n: dict[str, Any]) -
     rows = [arrows]
     if action == "day":
         rows.append([_b(l10n["health_btn_records"], f"hd:list:{day.isoformat()}:0")])
+    else:
+        rows.append([_b(l10n["health_btn_summary"], f"hd:sum:{day.isoformat()}")])
     return InlineKeyboardMarkup(inline_keyboard=[*rows, _home(l10n)])
+
+
+def summary_keyboard(day: date, l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_b(l10n["health_btn_week"], f"hd:week:{day.isoformat()}")], _home(l10n),
+    ])
 
 
 def records_keyboard(

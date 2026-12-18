@@ -104,6 +104,10 @@ class Settings(BaseSettings):
     # buttons nor answers from the server. Set to False to open them to all
     # users again. The gym screen is the owner's in any case.
     MINI_APP_OWNER_ONLY: bool = True
+    # The owner's weekly health summary: weekday (Mon=0 .. Sun=6) and local
+    # time "HH:MM" in the owner's timezone. An empty time switches it off.
+    HEALTH_SUMMARY_WEEKDAY: int = 6
+    HEALTH_SUMMARY_TIME: str = "20:00"
 
 
 # Module-level singleton

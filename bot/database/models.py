@@ -150,6 +150,9 @@ class User(Base):
     # an exact-minute match with no persisted dedup flag would resend the
     # report if the job ever fired more than once during that minute.
     last_habit_report_date: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # Local date the owner's weekly health summary was last sent (same claim
+    # as last_habit_report_date; bot/services/health_weekly.py).
+    last_health_summary_date: Mapped[Optional[str]] = mapped_column(String, nullable=True)
 
     # 4.4: secret, revocable token for this user's read-only .ics calendar
     # feed (GET /ics/<token>.ics). NULL until the user first opens the

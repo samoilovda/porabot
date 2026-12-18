@@ -7,6 +7,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.config import config
+from bot.services.health_access import mini_app_url, web_open_to
 from bot.utils.time_ext import format_time, local_time_on_date, local_time_today_or_tomorrow
 from bot.utils.timezone import resolve_timezone
 
@@ -866,7 +867,7 @@ def get_locale_time_group_keyboard(l10n: dict[str, Any], show_utc_offset: bool =
     return builder.as_markup()
 
 
-def get_data_group_keyboard(l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+def get_data_group_keyboard(l10n: dict[str, Any], user_id: Optional[int] = None) -> InlineKeyboardMarkup:
     """"Данные и интеграции" settings group (step 9) — export, the
     read-only calendar feed, the Mini App entry point, and (moved in from
     the old flat top-level list) "Clear all"."""
@@ -887,7 +888,8 @@ def get_data_group_keyboard(l10n: dict[str, Any]) -> InlineKeyboardMarkup:
     # and shows the user a URL under http://localhost:{WEB_SERVER_PORT}
     # that is not reachable from anywhere outside this host, same "don't
     # ship a button that can never work" reasoning as MINI_APP_URL below.
-    if config.WEB_SERVER_ENABLED and config.PUBLIC_BASE_URL:
+    # MINI_APP_OWNER_ONLY (default): only the owner gets the web side.
+    if config.WEB_SERVER_ENABLED and config.PUBLIC_BASE_URL and web_open_to(user_id):
         builder.row(
             InlineKeyboardButton(
                 text=l10n.get("btn_ics_feed", "📅 Calendar feed"),
@@ -900,11 +902,11 @@ def get_data_group_keyboard(l10n: dict[str, Any]) -> InlineKeyboardMarkup:
     # URL Telegram's client can actually load; there is no meaningful
     # fallback for an unset one, so the button is simply absent instead of
     # shipping a button that can never work.
-    if config.MINI_APP_URL:
+    if url := mini_app_url(user_id):
         builder.row(
             InlineKeyboardButton(
                 text=l10n.get("btn_open_mini_app", "📊 Open progress view"),
-                web_app=WebAppInfo(url=config.MINI_APP_URL),
+                web_app=WebAppInfo(url=url),
             )
         )
 

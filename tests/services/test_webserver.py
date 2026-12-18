@@ -270,3 +270,12 @@ async def test_miniapp_heatmap_returns_day_range_for_authenticated_user(session_
     assert resp.status == 200
     payload = await resp.json()
     assert len(payload["days"]) == 7
+
+
+@pytest.fixture(autouse=True)
+def _web_open_to_everyone(monkeypatch):
+    """These checks are about the feature itself; MINI_APP_OWNER_ONLY (on by
+    default) is covered in test_gym_miniapp.py."""
+    from bot.config import config
+
+    monkeypatch.setattr(config, "MINI_APP_OWNER_ONLY", False)

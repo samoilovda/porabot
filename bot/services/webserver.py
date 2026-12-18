@@ -6,6 +6,10 @@ before this. One aiohttp.web.Application, one server task, shared by:
   - 4.6: GET /miniapp/*        — Mini App static frontend.
         GET /api/miniapp/*    — Mini App JSON endpoints, authenticated via
                                  Telegram's initData HMAC scheme.
+  - GET/POST /api/miniapp/gym/* — the owner's gym screen (miniapp/gym).
+
+MINI_APP_OWNER_ONLY (default on): the feed and the API answer the owner
+(ADMIN_ID) only; the gym screen is the owner's in any case.
 
 aiohttp is already a transitive dependency via aiogram — no new package.
 Deliberately NOT deployed publicly by this change: no domain, no TLS, no
@@ -22,16 +26,22 @@ from pathlib import Path
 from typing import Optional
 
 import pytz
+from aiogram import Bot
 from aiohttp import hdrs, web
 from aiohttp.abc import AbstractAccessLogger
 from aiohttp.web_log import AccessLogger
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from bot.database.dao.habit_event import HabitEventDAO
+from bot.database.dao.health import HealthDAO
 from bot.database.dao.reminder import ReminderDAO
 from bot.database.dao.user import UserDAO
-from bot.lexicon import DEFAULT_LANG
+from bot.keyboards.health import home_only_keyboard
+from bot.lexicon import DEFAULT_LANG, get_l10n
 from bot.services.habit_reports import compute_habit_score
+from bot.services.health_access import is_health_owner, web_open_to
+from bot.services.health_diary import HealthDiaryService
+from bot.services.health_gym import GymService, screen_state
 from bot.services.ics_feed import build_ics_calendar
 from bot.services.miniapp import build_heatmap_payload, build_scores_payload, validate_init_data
 from bot.utils.timezone import resolve_timezone
@@ -50,6 +60,9 @@ logger = logging.getLogger(__name__)
 SESSION_POOL_KEY: web.AppKey[async_sessionmaker] = web.AppKey("session_pool", async_sessionmaker)
 BOT_TOKEN_KEY: web.AppKey[str] = web.AppKey("bot_token", str)
 TRUSTED_PROXY_KEY: web.AppKey[bool] = web.AppKey("trusted_proxy", bool)
+# The bot itself, for the gym screen's summary in the chat; None in tests
+# and wherever the server runs without one — then no summary is sent.
+BOT_KEY: web.AppKey[Optional[Bot]] = web.AppKey("bot", Bot)
 
 _WEBAPP_DIR = Path(__file__).resolve().parent.parent / "webapp"
 _MINIAPP_API_PREFIX = "/api/miniapp/"
@@ -167,7 +180,7 @@ async def handle_ics_feed(request: web.Request) -> web.Response:
     async with session_pool() as session:
         user_dao = UserDAO(session)
         user = await user_dao.get_by_ics_feed_token(token)
-        if user is None:
+        if user is None or not web_open_to(user.id):
             return web.Response(status=404, text="Not found")
 
         reminder_dao = ReminderDAO(session)
@@ -193,6 +206,8 @@ _MINIAPP_STATIC_FILES = {
     "index.html": "text/html",
     "app.js": "application/javascript",
     "style.css": "text/css",
+    "gym.html": "text/html",
+    "gym.js": "application/javascript",
 }
 
 
@@ -240,6 +255,9 @@ async def _authenticate_miniapp_request(request: web.Request, bot_token: str) ->
     return validated["user_id"]
 
 
+_FORBIDDEN = {"error": "forbidden"}
+
+
 async def handle_miniapp_profile(request: web.Request) -> web.Response:
     """Step 10 (2026-09-26 audit remediation): the Mini App's own language
     toggle used to have nothing to follow — it always rendered English
@@ -250,6 +268,8 @@ async def handle_miniapp_profile(request: web.Request) -> web.Response:
     user_id = await _authenticate_miniapp_request(request, request.app[BOT_TOKEN_KEY])
     if user_id is None:
         return web.json_response({"error": "unauthorized"}, status=401)
+    if not web_open_to(user_id):
+        return web.json_response(_FORBIDDEN, status=403)
 
     session_pool = request.app[SESSION_POOL_KEY]
     async with session_pool() as session:
@@ -265,6 +285,8 @@ async def handle_miniapp_scores(request: web.Request) -> web.Response:
     user_id = await _authenticate_miniapp_request(request, request.app[BOT_TOKEN_KEY])
     if user_id is None:
         return web.json_response({"error": "unauthorized"}, status=401)
+    if not web_open_to(user_id):
+        return web.json_response(_FORBIDDEN, status=403)
 
     session_pool = request.app[SESSION_POOL_KEY]
     async with session_pool() as session:
@@ -284,6 +306,8 @@ async def handle_miniapp_heatmap(request: web.Request) -> web.Response:
     user_id = await _authenticate_miniapp_request(request, request.app[BOT_TOKEN_KEY])
     if user_id is None:
         return web.json_response({"error": "unauthorized"}, status=401)
+    if not web_open_to(user_id):
+        return web.json_response(_FORBIDDEN, status=403)
 
     try:
         days = int(request.query.get("days", str(_MINIAPP_HEATMAP_DEFAULT_DAYS)))
@@ -313,7 +337,154 @@ async def handle_miniapp_heatmap(request: web.Request) -> web.Response:
     return web.json_response(payload)
 
 
-def create_app(session_pool, bot_token: str = "", trusted_proxy: bool = False) -> web.Application:
+# ---------------------------------------------------------------------------
+# The owner's gym screen: /api/miniapp/gym/*
+# ---------------------------------------------------------------------------
+# Same records as the walk through the program in the chat
+# (bot/handlers/health_gym.py): both go through GymService, so the diary,
+# "last time" and the weekly summary see one workout wherever it was typed.
+# Every answer is the whole screen state (services/health_gym.screen_state).
+
+_MAX_WEIGHT_KG = 1000.0
+_MAX_REPS = 1000
+
+
+class _BadRequest(Exception):
+    pass
+
+
+class _Gone(Exception):
+    """The workout or exercise the screen names is no longer going on."""
+
+
+def _int_field(body: dict, name: str, low: int, high: int) -> int:
+    value = body.get(name)
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise _BadRequest(name)
+    return value
+
+
+def _weight_field(body: dict) -> Optional[float]:
+    """kg; negative is the counterweight of an assisted machine; null: none."""
+    value = body.get("weight")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or abs(value) > _MAX_WEIGHT_KG:
+        raise _BadRequest("weight")
+    return round(float(value), 2) or None
+
+
+async def _gym_request(request: web.Request, action):
+    """Auth, owner check, one DB session; *action*(gym, body, l10n) does the
+    work and may return a summary text for the chat."""
+    user_id = await _authenticate_miniapp_request(request, request.app[BOT_TOKEN_KEY])
+    if user_id is None:
+        return web.json_response({"error": "unauthorized"}, status=401)
+    if not is_health_owner(user_id):
+        return web.json_response({"error": "not found"}, status=404)
+    body: dict = {}
+    if request.method == "POST":
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return web.json_response({"error": "bad request"}, status=400)
+
+    summary = None
+    async with request.app[SESSION_POOL_KEY]() as session:
+        user = await UserDAO(session).get_by_id(user_id)
+        if user is None:
+            return web.json_response({"error": "unknown user"}, status=404)
+        l10n = get_l10n(user.language)
+        gym = GymService(HealthDiaryService(HealthDAO(session), user))
+        try:
+            summary = await action(gym, body, l10n)
+        except _BadRequest as e:
+            await session.rollback()
+            return web.json_response({"error": "bad request", "field": str(e)}, status=400)
+        except _Gone:
+            await session.rollback()
+            return web.json_response({"error": "gone"}, status=409)
+        state = await screen_state(gym, l10n)
+        await session.commit()
+
+    bot = request.app.get(BOT_KEY)
+    if summary and bot is not None:
+        try:
+            await bot.send_message(user_id, summary, reply_markup=home_only_keyboard(l10n), parse_mode=None)
+        except Exception as e:  # the workout is saved either way
+            logger.warning("Gym summary not sent: %s", e)
+    return web.json_response({**state, "language": user.language or DEFAULT_LANG, "summary": summary})
+
+
+async def _workout_item(gym: GymService, body: dict):
+    """The going workout and its exercise named by item_id; _Gone if
+    either is gone (finished in the chat, older than six hours)."""
+    item_id = _int_field(body, "item_id", 1, 2**62)
+    workout = await gym.active()
+    item = next((i for i in workout.items if i.id == item_id), None) if workout else None
+    if item is None:
+        raise _Gone(item_id)
+    return workout, item
+
+
+async def handle_gym_state(request: web.Request) -> web.Response:
+    async def action(gym, body, l10n):
+        return None
+
+    return await _gym_request(request, action)
+
+
+async def handle_gym_start(request: web.Request) -> web.Response:
+    async def action(gym, body, l10n):
+        part_id = _int_field(body, "part_id", 1, 2**62)
+        part = next((p for p in await gym.program() if p.id == part_id), None)
+        if part is None:
+            raise _Gone(part_id)
+        active = await gym.active()
+        # As in the chat: starting the part that is on keeps its records.
+        if active is None or active.title != part.title:
+            await gym.start(part)
+        return None
+
+    return await _gym_request(request, action)
+
+
+async def handle_gym_set(request: web.Request) -> web.Response:
+    async def action(gym, body, l10n):
+        weight = _weight_field(body)
+        reps = _int_field(body, "reps", 1, _MAX_REPS)
+        workout, item = await _workout_item(gym, body)
+        await gym.record_set(workout, item, weight, reps)
+        return None
+
+    return await _gym_request(request, action)
+
+
+async def handle_gym_undo(request: web.Request) -> web.Response:
+    async def action(gym, body, l10n):
+        workout, item = await _workout_item(gym, body)
+        await gym.drop_last_set(workout, item)
+        return None
+
+    return await _gym_request(request, action)
+
+
+async def handle_gym_finish(request: web.Request) -> web.Response:
+    async def action(gym, body, l10n):
+        workout = await gym.active()
+        if workout is None:
+            raise _Gone("workout")
+        await gym.finish(workout)
+        return gym.overview_text(workout, l10n, finished=True)
+
+    return await _gym_request(request, action)
+
+
+def create_app(
+    session_pool, bot_token: str = "", trusted_proxy: bool = False, bot: Optional[Bot] = None
+) -> web.Application:
     """Build the shared aiohttp Application. *session_pool* is the same
     async_sessionmaker bot/__main__.py hands to DatabaseMiddleware — routes
     open their own short-lived session per request, same pattern as
@@ -328,6 +499,7 @@ def create_app(session_pool, bot_token: str = "", trusted_proxy: bool = False) -
     app[SESSION_POOL_KEY] = session_pool
     app[BOT_TOKEN_KEY] = bot_token
     app[TRUSTED_PROXY_KEY] = trusted_proxy
+    app[BOT_KEY] = bot
     app[HTTP_RATE_LIMITER_KEY] = HttpRateLimiter()
     app.router.add_get("/healthz", handle_healthz)
     app.router.add_get("/ics/{token}.ics", handle_ics_feed)
@@ -336,10 +508,16 @@ def create_app(session_pool, bot_token: str = "", trusted_proxy: bool = False) -
         route = "/miniapp" if filename == "index.html" else f"/miniapp/{filename}"
         app.router.add_get(route, _make_static_handler(filename, content_type))
     app.router.add_get("/miniapp/", _make_static_handler("index.html", "text/html"))
+    app.router.add_get("/miniapp/gym", _make_static_handler("gym.html", "text/html"))
 
     app.router.add_get("/api/miniapp/profile", handle_miniapp_profile)
     app.router.add_get("/api/miniapp/scores", handle_miniapp_scores)
     app.router.add_get("/api/miniapp/heatmap", handle_miniapp_heatmap)
+    app.router.add_get("/api/miniapp/gym", handle_gym_state)
+    app.router.add_post("/api/miniapp/gym/start", handle_gym_start)
+    app.router.add_post("/api/miniapp/gym/set", handle_gym_set)
+    app.router.add_post("/api/miniapp/gym/undo", handle_gym_undo)
+    app.router.add_post("/api/miniapp/gym/finish", handle_gym_finish)
     return app
 
 

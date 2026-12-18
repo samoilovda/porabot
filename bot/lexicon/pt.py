@@ -533,6 +533,7 @@ PT: dict[str, Any] = {
     'health_habit_food': '🍽 Anotar a comida',
     'health_btn_food': '🍽 Comida',
     'health_btn_gym': '🏋️ Academia',
+    'health_btn_gym_screen': '🏋️ Tela da academia',
     'health_btn_gym_back': '‹ Ao treino',
     'health_btn_gym_same': '🔁 Como da última vez',
     'health_btn_gym_later': '⏳ Ocupado, depois',

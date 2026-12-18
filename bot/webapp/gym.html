@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <title>Porabot</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link rel="stylesheet" href="/miniapp/style.css" />
+  </head>
+  <body class="gym">
+    <main id="gym">
+      <h1 id="gym-title">Gym</h1>
+      <div id="gym-tabs" role="tablist"></div>
+      <div
+        id="gym-status"
+        class="status"
+        role="status"
+        aria-live="polite"
+      ></div>
+      <section id="gym-body" aria-live="polite"></section>
+      <button id="gym-finish" class="gym-finish" type="button" hidden>
+        Finish
+      </button>
+    </main>
+    <div id="rest-timer" class="rest-timer" role="timer" hidden>
+      <button id="rest-minus" type="button">−15</button>
+      <span id="rest-time" aria-live="off"></span>
+      <button id="rest-plus" type="button">+15</button>
+      <button id="rest-stop" type="button">✕</button>
+    </div>
+    <script src="/miniapp/gym.js"></script>
+  </body>
+</html>

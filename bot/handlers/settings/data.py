@@ -27,6 +27,7 @@ from bot.keyboards.inline import (
     get_ics_feed_keyboard,
     get_language_selection_keyboard,
 )
+from bot.services.health_access import web_open_to
 from bot.services.health_diary import export_entries
 from bot.services.health_gym import export_plan
 from bot.services.scheduler import SchedulerService
@@ -40,7 +41,7 @@ logger = logging.getLogger(__name__)
 async def callback_settings_group_data(callback: CallbackQuery, l10n: dict[str, Any]) -> None:
     """Step 9: entry point into this group from the top-level Settings
     screen — same settings text, just the group's own keyboard overlaid."""
-    await callback.message.edit_reply_markup(reply_markup=get_data_group_keyboard(l10n))
+    await callback.message.edit_reply_markup(reply_markup=get_data_group_keyboard(l10n, callback.from_user.id))
     await callback.answer()
 
 
@@ -172,6 +173,9 @@ async def _render_ics_feed_screen(callback: CallbackQuery, token: str, l10n: dic
 async def callback_ics_feed(
     callback: CallbackQuery, user: User, user_dao: UserDAO, l10n: dict[str, Any]
 ) -> None:
+    if not web_open_to(user.id):  # an old button from before MINI_APP_OWNER_ONLY
+        await callback.answer()
+        return
     token = await user_dao.ensure_ics_feed_token(user.id)
     await _render_ics_feed_screen(callback, token, l10n)
     await callback.answer()
@@ -181,6 +185,9 @@ async def callback_ics_feed(
 async def callback_ics_feed_regenerate(
     callback: CallbackQuery, user: User, user_dao: UserDAO, l10n: dict[str, Any]
 ) -> None:
+    if not web_open_to(user.id):  # an old button from before MINI_APP_OWNER_ONLY
+        await callback.answer()
+        return
     token = await user_dao.regenerate_ics_feed_token(user.id)
     await _render_ics_feed_screen(callback, token, l10n)
     await callback.answer(l10n.get("ics_feed_regenerated", "🔄 New link generated — the old one no longer works."))

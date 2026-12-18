@@ -88,3 +88,12 @@ async def test_settings_ics_feed_regenerate_issues_new_token() -> None:
     text = message.edit_text.await_args.args[0]
     assert "new-token" in text
     callback.answer.assert_awaited_once()
+
+
+@pytest.fixture(autouse=True)
+def _web_open_to_everyone(monkeypatch):
+    """These checks are about the feature itself; MINI_APP_OWNER_ONLY (on by
+    default) is covered in test_gym_miniapp.py."""
+    from bot.config import config
+
+    monkeypatch.setattr(config, "MINI_APP_OWNER_ONLY", False)

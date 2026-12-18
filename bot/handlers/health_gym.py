@@ -26,6 +26,7 @@ from bot.database.models import (
 )
 from bot.handlers.health_common import HealthOwnerFilter, Screen, reply, resume_mode, set_mode, show
 from bot.keyboards import health as kb
+from bot.services.health_access import gym_screen_url
 from bot.services.health_diary import HealthDiaryService
 from bot.services.health_gym import GymService, is_open
 from bot.services.health_products import (
@@ -70,7 +71,9 @@ async def current_screen(gym: GymService, workout: HealthWorkout, l10n: dict[str
 async def _menu_screen(gym: GymService, l10n: dict[str, Any]) -> Screen:
     text = await gym.menu_text(l10n)
     parts = await gym.program()
-    return text, kb.gym_menu_keyboard(parts, await gym.active(), l10n, can_add=len(parts) < MAX_PARTS)
+    return text, kb.gym_menu_keyboard(
+        parts, await gym.active(), l10n, can_add=len(parts) < MAX_PARTS, gym_url=gym_screen_url(gym.user.id)
+    )
 
 
 async def _food_screen(service: HealthDiaryService, entry: Optional[HealthEntry], l10n: dict[str, Any]) -> Screen:

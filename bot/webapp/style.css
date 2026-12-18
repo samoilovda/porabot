@@ -254,3 +254,165 @@ button[aria-pressed="true"] {
   --heat-3: #2ea043;
   --heat-3-text: #04140a;
 }
+/* Gym screen (gym.html): big targets for one hand, rest timer at the bottom. */
+body.gym {
+  padding-bottom: max(96px, env(safe-area-inset-bottom));
+}
+#gym-tabs {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin-bottom: 12px;
+}
+#gym-tabs button {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--secondary-bg);
+  color: var(--text);
+  font: inherit;
+}
+#gym-tabs button[aria-selected="true"] {
+  background: var(--button);
+  color: var(--button-text);
+}
+.gym-card {
+  background: var(--secondary-bg);
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin: 12px 0;
+}
+.gym-card.gym-done {
+  outline: 2px solid var(--heat-2);
+}
+.gym-head h3 {
+  margin: 0 0 4px;
+}
+.gym-head p {
+  margin: 2px 0;
+}
+.gym-hint,
+.gym-plan {
+  color: var(--hint);
+}
+.gym-technique,
+.gym-undo {
+  min-height: 40px;
+  margin-top: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--hint);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+.gym-sets {
+  margin: 8px 0;
+  padding-left: 24px;
+  font-size: 1.1rem;
+}
+.gym-editor {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.stepper-label {
+  display: block;
+  color: var(--hint);
+  font-size: 0.85rem;
+}
+.stepper-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.stepper-row button {
+  width: 56px;
+  height: 56px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 1.6rem;
+  touch-action: manipulation;
+}
+.stepper-value {
+  flex: 1;
+  text-align: center;
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+}
+.gym-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+.gym-big {
+  flex: 1 1 100%;
+  min-height: 56px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--button);
+  color: var(--button-text);
+  font: inherit;
+  font-size: 1.15rem;
+  touch-action: manipulation;
+}
+.gym-start {
+  width: 100%;
+  margin: 8px 0;
+}
+.gym-finish {
+  width: 100%;
+  min-height: 56px;
+  margin: 16px 0;
+  border: 2px solid var(--button);
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 1.1rem;
+}
+.gym-summary {
+  white-space: pre-wrap;
+  font: inherit;
+}
+.rest-timer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px max(12px, env(safe-area-inset-left))
+    max(10px, env(safe-area-inset-bottom));
+  background: var(--button);
+  color: var(--button-text);
+  font-size: 1.3rem;
+}
+.rest-timer[hidden] {
+  display: none;
+}
+.rest-timer #rest-time {
+  flex: 1;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.rest-timer button {
+  min-width: 56px;
+  min-height: 48px;
+  border: 0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.2);
+  color: inherit;
+  font: inherit;
+}
+.rest-timer.rest-over {
+  background: var(--heat-3);
+  color: var(--heat-3-text);
+}

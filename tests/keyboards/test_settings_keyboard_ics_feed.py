@@ -5,6 +5,8 @@ http://localhost:{WEB_SERVER_PORT}, unreachable from anywhere outside the
 host it runs on. Same "don't ship a button that can never work" reasoning
 already applied to MINI_APP_URL (test_settings_keyboard_miniapp.py)."""
 
+import pytest
+
 from bot.keyboards import inline as inline_module
 from bot.lexicon.ru import RU
 
@@ -33,3 +35,12 @@ def test_ics_feed_button_present_when_web_server_enabled_and_public_url_set(monk
     markup = inline_module.get_data_group_keyboard(RU)
     texts = [b.text for row in markup.inline_keyboard for b in row]
     assert RU["btn_ics_feed"] in texts
+
+
+@pytest.fixture(autouse=True)
+def _web_open_to_everyone(monkeypatch):
+    """These checks are about the feature itself; MINI_APP_OWNER_ONLY (on by
+    default) is covered in test_gym_miniapp.py."""
+    from bot.config import config
+
+    monkeypatch.setattr(config, "MINI_APP_OWNER_ONLY", False)

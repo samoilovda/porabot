@@ -99,6 +99,11 @@ class Settings(BaseSettings):
     # above) — until it's set, the "Open Mini App" button is not shown at
     # all rather than shipping a button that can never work.
     MINI_APP_URL: str = ""
+    # Only the owner (ADMIN_ID) sees the web side: the Mini App buttons, the
+    # .ics calendar feed and the Mini App API. Everyone else gets neither the
+    # buttons nor answers from the server. Set to False to open them to all
+    # users again. The gym screen is the owner's in any case.
+    MINI_APP_OWNER_ONLY: bool = True
 
 
 # Module-level singleton

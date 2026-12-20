@@ -97,7 +97,11 @@ def _build_vevent(reminder, tz: pytz.BaseTzInfo) -> list[str]:
     dtstamp = _format_utc(datetime.now(timezone.utc))  # DTSTAMP is REQUIRED to be UTC (RFC 5545 §3.8.7.2)
     summary = _escape_ics_text(reminder.reminder_text)
 
-    is_recurring = bool(reminder.is_recurring and reminder.rrule_string)
+    is_recurring = bool(
+        reminder.is_recurring
+        and reminder.rrule_string
+        and not getattr(reminder, "repeat_after_completion", False)
+    )
     if is_recurring:
         # A-16/A-02: the series' own fixed anchor, not whichever occurrence
         # execution_time currently points at — same anchor
@@ -119,6 +123,15 @@ def _build_vevent(reminder, tz: pytz.BaseTzInfo) -> list[str]:
     ]
     if is_recurring:
         lines.append(f"RRULE:{reminder.rrule_string}")
+    pre_minutes = getattr(reminder, "remind_before_minutes", None)
+    if pre_minutes and int(pre_minutes) > 0:
+        lines.extend([
+            "BEGIN:VALARM",
+            "ACTION:DISPLAY",
+            f"DESCRIPTION:{summary}",
+            f"TRIGGER:-PT{int(pre_minutes)}M",
+            "END:VALARM",
+        ])
     lines.append("END:VEVENT")
     return lines
 

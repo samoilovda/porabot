@@ -270,6 +270,33 @@ def previous_occurrence_utc(
     return to_utc_naive(user_tz.localize(prev_local_naive))
 
 
+def next_occurrence_after_completion_utc(
+    rrule_string: str,
+    base_execution_time_utc_naive: datetime,
+    user_tz_str: str,
+    completed_at_utc_naive: datetime,
+) -> Optional[datetime]:
+    """Compute the next occurrence relative to *completed_at_utc_naive* while
+    preserving the reminder's local wall-clock time (DST-safe).
+
+    Used when ``Reminder.repeat_after_completion`` is enabled: a task due on
+    May 1 at 09:00 with FREQ=DAILY;INTERVAL=14 that is actually finished on
+    May 5 schedules its next fire for May 19 at 09:00 local time.
+    """
+    user_tz = _safe_tz(user_tz_str)
+    base_local = _to_local_naive(base_execution_time_utc_naive, user_tz)
+    completed_local = _to_local_naive(completed_at_utc_naive, user_tz)
+    anchor_local = completed_local.replace(
+        hour=base_local.hour,
+        minute=base_local.minute,
+        second=0,
+        microsecond=0,
+    )
+    anchor_utc_naive = to_utc_naive(user_tz.localize(anchor_local))
+    after_utc = max(anchor_utc_naive, completed_at_utc_naive)
+    return next_occurrence_utc(rrule_string, anchor_utc_naive, user_tz_str, after_utc)
+
+
 def occurrences_between_utc(
     rrule_string: str,
     dtstart_utc_naive: datetime,

@@ -28,11 +28,11 @@ from bot.context import get_context as _get_context
 from bot.database.dao.reminder import ReminderDAO
 from bot.database.dao.user import UserDAO
 from bot.database.models import Reminder, User, is_habit_like
-from bot.keyboards.inline import get_task_done_keyboard
+from bot.keyboards.inline import get_focus_finished_keyboard, get_pre_reminder_notice_keyboard, get_task_done_keyboard
 from bot.lexicon import get_l10n
 from bot.services.habit_pause import first_occurrence_at_or_after, is_paused
 from bot.services.notification_policy import notification_policy
-from bot.utils.time_ext import is_quiet_hours, next_occurrence_utc, parse_hhmm, to_utc_aware
+from bot.utils.time_ext import format_time, is_quiet_hours, next_occurrence_utc, parse_hhmm, to_utc_aware
 from bot.utils.timezone import resolve_timezone
 
 logger = logging.getLogger(__name__)
@@ -113,9 +113,13 @@ def _parse_job_id(job_id: str) -> Optional[tuple[str, int]]:
     """(kind, reminder_id) for a reminder job id, None for service jobs."""
     if job_id.isdigit():
         return "main", int(job_id)
-    for prefix, kind in (("nag_", "nag"), ("snz_", "snooze")):
+    for prefix, kind in (("nag_", "nag"), ("snz_", "snooze"), ("pre_", "pre")):
         if job_id.startswith(prefix) and job_id[len(prefix):].isdigit():
             return kind, int(job_id[len(prefix):])
+    if job_id.startswith("focus_"):
+        parts = job_id.split("_")
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            return "focus", int(parts[2])
     return None
 
 
@@ -197,6 +201,26 @@ async def execute_reminder_job(
             _in_flight_reminder_ids[reminder_id] = remaining
         else:
             _in_flight_reminder_ids.pop(reminder_id, None)
+
+
+async def execute_pre_reminder_job(reminder_id: int) -> None:
+    """Called by APScheduler to send an advance notice before execution_time."""
+    try:
+        ctx = _get_context()
+    except RuntimeError:
+        logger.error("Cannot execute pre-reminder %s: AppContext not set.", reminder_id)
+        return
+    await ctx.scheduler._execute_pre_reminder(reminder_id)
+
+
+async def execute_focus_timer_job(user_id: int, reminder_id: int, duration_minutes: int) -> None:
+    """Called by APScheduler when a task focus session finishes."""
+    try:
+        ctx = _get_context()
+    except RuntimeError:
+        logger.error("Cannot execute focus timer for reminder %s: AppContext not set.", reminder_id)
+        return
+    await ctx.scheduler._execute_focus_timer(user_id, reminder_id, duration_minutes)
 
 
 async def remove_orphan_scheduler_jobs_job() -> None:
@@ -394,6 +418,23 @@ class SchedulerService:
                         reminder.id, snooze_at, is_nagging=reminder.is_nagging, cycle_due_ts=cycle_due_ts,
                     )
                     restored += 1
+                if (
+                    getattr(reminder, "remind_before_minutes", None)
+                    and int(reminder.remind_before_minutes or 0) > 0
+                    and f"pre_{reminder.id}" not in existing_job_ids
+                    and getattr(reminder, "pre_reminded_for_time", None) != reminder.execution_time
+                ):
+                    pre_at = to_utc_aware(reminder.execution_time) - timedelta(
+                        minutes=int(reminder.remind_before_minutes)
+                    )
+                    if pre_at > now_utc:
+                        self.schedule_pre_reminder(
+                            reminder.id,
+                            to_utc_aware(reminder.execution_time),
+                            int(reminder.remind_before_minutes),
+                        )
+                        restored += 1
+
                 if str(reminder.id) in existing_job_ids:
                     continue
                 if reminder.id in _in_flight_reminder_ids:
@@ -409,7 +450,11 @@ class SchedulerService:
                     already_delivered = (
                         last_fired is not None and last_fired >= reminder.execution_time
                     )
-                    if reminder.is_recurring and reminder.rrule_string:
+                    if (
+                        reminder.is_recurring
+                        and reminder.rrule_string
+                        and not getattr(reminder, "repeat_after_completion", False)
+                    ):
                         if already_delivered:
                             # This cycle was already sent (bot is just
                             # catching up on scheduling the next one, e.g.
@@ -486,12 +531,15 @@ class SchedulerService:
         """
         job_ids: list[tuple[str, int]] = []
         snooze_job_ids: set[str] = set()
+        pre_job_ids: set[str] = set()
         for job in self.scheduler.get_jobs():
             parsed = _parse_job_id(job.id)
             if parsed is not None:
                 job_ids.append((job.id, parsed[1]))
                 if parsed[0] == "snooze":
                     snooze_job_ids.add(job.id)
+                elif parsed[0] == "pre":
+                    pre_job_ids.add(job.id)
 
         if not job_ids:
             return 0
@@ -505,12 +553,16 @@ class SchedulerService:
                     Reminder.pending_delete_at,
                     Reminder.forbidden_strikes,
                     Reminder.snoozed_until,
+                    Reminder.remind_before_minutes,
                 ).where(Reminder.id.in_(reminder_ids))
             )
-            valid_rows = {
-                reminder_id: (status, pending_delete_at, forbidden_strikes, snoozed_until)
-                for reminder_id, status, pending_delete_at, forbidden_strikes, snoozed_until in result.all()
-            }
+            valid_rows = {}
+            for row_values in result.all():
+                reminder_id, status, pending_delete_at, forbidden_strikes, snoozed_until, *extra = row_values
+                remind_before = extra[0] if extra else None
+                valid_rows[reminder_id] = (
+                    status, pending_delete_at, forbidden_strikes, snoozed_until, remind_before
+                )
 
         removed = 0
         for job_id, reminder_id in job_ids:
@@ -522,6 +574,8 @@ class SchedulerService:
                 and row[2] < FORBIDDEN_STRIKES_LIMIT
                 # a snooze job outlives its purpose once the snooze is cleared
                 and (job_id not in snooze_job_ids or row[3] is not None)
+                # a pre-reminder job outlives its purpose once disabled
+                and (job_id not in pre_job_ids or (row[4] is not None and int(row[4]) > 0))
             )
             if still_active:
                 continue
@@ -539,13 +593,62 @@ class SchedulerService:
         return removed
 
     def remove_reminder_job(self, reminder_id: int) -> None:
-        """Remove the main job and any nagging job for *reminder_id*."""
-        for job_id in (str(reminder_id), f"nag_{reminder_id}", f"snz_{reminder_id}"):
+        """Remove the main, nagging, snooze, and pre-reminder jobs for *reminder_id*."""
+        for job_id in (str(reminder_id), f"nag_{reminder_id}", f"snz_{reminder_id}", f"pre_{reminder_id}"):
             try:
                 self.scheduler.remove_job(job_id)
                 logger.debug("Removed job %s.", job_id)
             except JobLookupError:
                 logger.debug("Job %s not found (already removed).", job_id)
+
+    def schedule_pre_reminder(
+        self, reminder_id: int, execution_time_utc: datetime, minutes_before: Optional[int]
+    ) -> None:
+        """Schedule (or clear) the advance-notice job ``pre_<id>``."""
+        if not minutes_before or int(minutes_before) <= 0:
+            self.remove_pre_reminder_job(reminder_id)
+            return
+        pre_run_at = to_utc_aware(execution_time_utc) - timedelta(minutes=int(minutes_before))
+        if pre_run_at <= datetime.now(timezone.utc):
+            self.remove_pre_reminder_job(reminder_id)
+            return
+        self.scheduler.add_job(
+            execute_pre_reminder_job,
+            "date",
+            run_date=pre_run_at,
+            args=[reminder_id],
+            id=f"pre_{reminder_id}",
+            replace_existing=True,
+        )
+        logger.info("Scheduled pre-reminder for %s at %s (-%sm).", reminder_id, pre_run_at, minutes_before)
+
+    def remove_pre_reminder_job(self, reminder_id: int) -> None:
+        try:
+            self.scheduler.remove_job(f"pre_{reminder_id}")
+        except JobLookupError:
+            pass
+
+    def schedule_focus_timer(self, user_id: int, reminder_id: int, duration_minutes: int = 25) -> datetime:
+        """Schedule a persistent focus-session timer job and return its aware UTC end time."""
+        end_at_utc = datetime.now(timezone.utc) + timedelta(minutes=int(duration_minutes))
+        self.scheduler.add_job(
+            execute_focus_timer_job,
+            "date",
+            run_date=end_at_utc,
+            args=[user_id, reminder_id, int(duration_minutes)],
+            id=f"focus_{user_id}_{reminder_id}",
+            replace_existing=True,
+        )
+        logger.info("Scheduled focus timer (%sm) for user %s reminder %s at %s.", duration_minutes, user_id, reminder_id, end_at_utc)
+        return end_at_utc
+
+    def cancel_focus_timer(self, user_id: int, reminder_id: int) -> bool:
+        """Cancel an active focus-session timer job. Returns True if a job existed."""
+        try:
+            self.scheduler.remove_job(f"focus_{user_id}_{reminder_id}")
+            return True
+        except JobLookupError:
+            return False
 
     def schedule_snooze(
         self, reminder_id: int, run_date: datetime, *, is_nagging: bool = False, cycle_due_ts: Optional[int] = None
@@ -995,10 +1098,16 @@ class SchedulerService:
                     show_not_done=not is_habit_or_fluid,
                     is_recurring=bool(reminder.is_recurring),
                     snooze_origin=is_snooze_execution or snooze_origin,
+                    show_focus=not is_habit_or_fluid,
                 )
                 if historical:
                     sent_message, send_outcome, retry_after_seconds = await self._send_telegram_message(
-                        reminder.user_id, reminder.reminder_text, l10n, keyboard,
+                        reminder.user_id,
+                        reminder.reminder_text,
+                        l10n,
+                        keyboard,
+                        media_file_id=getattr(reminder, "media_file_id", None),
+                        media_type=getattr(reminder, "media_type", None),
                     )
                 else:
                     send_outcome, retry_after_seconds, sent_message = await self._send_or_replace_nag_message(
@@ -1084,8 +1193,15 @@ class SchedulerService:
                     # New reminder cycle starts with zero sent nagging follow-ups.
                     reminder.nagging_sent_count = 0
 
-                # Recurring reschedule
-                if not gave_up and not is_followup and reminder.is_recurring and reminder.rrule_string:
+                # Recurring reschedule (completion-based reminders stay at their
+                # current execution_time until the user actually marks them done).
+                if (
+                    not gave_up
+                    and not is_followup
+                    and reminder.is_recurring
+                    and reminder.rrule_string
+                    and not getattr(reminder, "repeat_after_completion", False)
+                ):
                     try:
                         next_run_utc_naive = next_occurrence_utc(
                             reminder.rrule_string,
@@ -1095,11 +1211,18 @@ class SchedulerService:
                         )
                         if next_run_utc_naive:
                             reminder.execution_time = next_run_utc_naive
+                            reminder.pre_reminded_for_time = None
                             self.schedule_reminder(
                                 reminder_id,
                                 to_utc_aware(next_run_utc_naive),
                                 is_nagging=reminder.is_nagging,
                             )
+                            if getattr(reminder, "remind_before_minutes", None):
+                                self.schedule_pre_reminder(
+                                    reminder_id,
+                                    to_utc_aware(next_run_utc_naive),
+                                    reminder.remind_before_minutes,
+                                )
                             scheduled_main_job = True
                             logger.info("Rescheduled recurring reminder %s → %s.", reminder_id, next_run_utc_naive)
                         else:
@@ -1146,8 +1269,46 @@ class SchedulerService:
                 logger.error("Error executing reminder %s: %s", reminder_id, e, exc_info=True)
                 raise
 
+    async def _send_media_message(
+        self,
+        user_id: int,
+        media_file_id: str,
+        media_type: str,
+        caption: str,
+        reply_markup=None,
+    ):
+        """Send an attached Telegram media item with caption + optional keyboard."""
+        if media_type == "photo":
+            return await self.bot.send_photo(
+                chat_id=user_id, photo=media_file_id, caption=caption, reply_markup=reply_markup, parse_mode=None,
+            )
+        if media_type == "document":
+            return await self.bot.send_document(
+                chat_id=user_id, document=media_file_id, caption=caption, reply_markup=reply_markup, parse_mode=None,
+            )
+        if media_type == "video":
+            return await self.bot.send_video(
+                chat_id=user_id, video=media_file_id, caption=caption, reply_markup=reply_markup, parse_mode=None,
+            )
+        if media_type == "audio":
+            return await self.bot.send_audio(
+                chat_id=user_id, audio=media_file_id, caption=caption, reply_markup=reply_markup, parse_mode=None,
+            )
+        if media_type == "voice":
+            return await self.bot.send_voice(
+                chat_id=user_id, voice=media_file_id, caption=caption, reply_markup=reply_markup, parse_mode=None,
+            )
+        return None
+
     async def _send_telegram_message(
-        self, user_id: int, text: str, l10n: dict, reply_markup=None
+        self,
+        user_id: int,
+        text: str,
+        l10n: dict,
+        reply_markup=None,
+        *,
+        media_file_id: Optional[str] = None,
+        media_type: Optional[str] = None,
     ):
         """Send a reminder notification, suppressing bot-blocked and bad-request errors.
 
@@ -1173,10 +1334,33 @@ class SchedulerService:
         them the same as "forbidden" (see forbidden_strikes), and must not
         treat them as delivered (see last_fired_at).
         """
+        full_text = f"{l10n['reminder_prefix']}{text}"
+        if media_file_id and media_type and len(full_text) <= 1024:
+            try:
+                media_msg = await self._send_media_message(
+                    user_id, media_file_id, media_type, full_text, reply_markup=reply_markup,
+                )
+                if media_msg is not None:
+                    return media_msg, "ok", None
+            except TelegramForbiddenError:
+                logger.warning("User %s has blocked the bot.", user_id)
+                return None, "forbidden", None
+            except TelegramRetryAfter as e:
+                logger.warning("Flood control sending media to %s: retry after %ss.", user_id, e.retry_after)
+                return None, "retryable_error", e.retry_after
+            except TelegramBadRequest as e:
+                logger.warning(
+                    "Bad request sending %s media to %s (%s) — falling back to text message.",
+                    media_type, user_id, e,
+                )
+            except Exception as e:
+                logger.error("Failed to send media to %s: %s", user_id, e, exc_info=True)
+                return None, "retryable_error", None
+
         try:
             message = await self.bot.send_message(
                 chat_id=user_id,
-                text=f"{l10n['reminder_prefix']}{text}",
+                text=full_text,
                 reply_markup=reply_markup,
                 parse_mode=None,
             )
@@ -1192,7 +1376,7 @@ class SchedulerService:
             try:
                 message = await self.bot.send_message(
                     chat_id=user_id,
-                    text=f"{l10n['reminder_prefix']}{text}",
+                    text=full_text,
                     parse_mode=None,
                 )
                 return message, "ok", None
@@ -1265,6 +1449,8 @@ class SchedulerService:
             text,
             l10n,
             keyboard,
+            media_file_id=getattr(reminder, "media_file_id", None),
+            media_type=getattr(reminder, "media_type", None),
         )
 
         if not reminder.is_nagging:
@@ -1276,3 +1462,98 @@ class SchedulerService:
             reminder.last_nag_message_id = int(sent_message.message_id)
 
         return outcome, retry_after, sent_message
+
+    async def _execute_pre_reminder(self, reminder_id: int) -> None:
+        """Send an advance-notice ping before the reminder's main execution_time."""
+        async with self.session_pool() as session:
+            result = await session.execute(select(Reminder).where(Reminder.id == reminder_id))
+            reminder = result.scalar_one_or_none()
+            if not reminder or reminder.status == "completed" or reminder.pending_delete_at is not None:
+                return
+            minutes = int(getattr(reminder, "remind_before_minutes", 0) or 0)
+            if minutes <= 0:
+                return
+            if getattr(reminder, "pre_reminded_for_time", None) == reminder.execution_time:
+                return
+            if (
+                reminder.is_recurring
+                and getattr(reminder, "completed_for_execution_time", None) == reminder.execution_time
+            ):
+                return
+            now_utc = datetime.now(timezone.utc)
+            now_utc_naive = now_utc.replace(tzinfo=None)
+            if is_paused(reminder, now_utc_naive):
+                return
+            if to_utc_aware(reminder.execution_time) <= now_utc:
+                return
+
+            user = await UserDAO(session).get_by_id(reminder.user_id)
+            if not user or user.bot_blocked_at is not None:
+                return
+            is_habit_for_quiet = is_habit_like(reminder) or bool(reminder.is_fluid_habit)
+            if self._is_quiet_hours_now(user, now_utc, is_habit=is_habit_for_quiet):
+                return
+
+            l10n = get_l10n(user.language)
+            when_str = format_time(reminder.execution_time, user.timezone, user.show_utc_offset, "%H:%M")
+            notice_text = l10n["pre_reminder_notice"].format(
+                minutes=minutes,
+                time=when_str,
+                text=reminder.reminder_text,
+            )
+            keyboard = get_pre_reminder_notice_keyboard(reminder.id, l10n)
+            try:
+                await self.bot.send_message(
+                    chat_id=reminder.user_id,
+                    text=notice_text,
+                    reply_markup=keyboard,
+                    parse_mode=None,
+                )
+            except TelegramForbiddenError:
+                reminder.forbidden_strikes = int(reminder.forbidden_strikes or 0) + 1
+                if getattr(user, "bot_blocked_at", None) is None:
+                    user.bot_blocked_at = now_utc_naive
+                await session.commit()
+                return
+            except Exception as e:
+                logger.error("Failed to send pre-reminder for %s: %s", reminder_id, e, exc_info=True)
+                return
+
+            reminder.pre_reminded_for_time = reminder.execution_time
+            await session.commit()
+
+    async def _execute_focus_timer(self, user_id: int, reminder_id: int, duration_minutes: int) -> None:
+        """Notify the user that their focus session for *reminder_id* finished."""
+        async with self.session_pool() as session:
+            result = await session.execute(select(Reminder).where(Reminder.id == reminder_id))
+            reminder = result.scalar_one_or_none()
+            if (
+                not reminder
+                or reminder.user_id != user_id
+                or reminder.status == "completed"
+                or reminder.pending_delete_at is not None
+            ):
+                return
+            user = await UserDAO(session).get_by_id(user_id)
+            if not user or user.bot_blocked_at is not None:
+                return
+
+            l10n = get_l10n(user.language)
+            text = l10n["focus_finished"].format(
+                minutes=duration_minutes,
+                text=reminder.reminder_text,
+            )
+            keyboard = get_focus_finished_keyboard(reminder.id, l10n)
+            try:
+                await self.bot.send_message(
+                    chat_id=user_id,
+                    text=text,
+                    reply_markup=keyboard,
+                    parse_mode=None,
+                )
+            except TelegramForbiddenError:
+                if getattr(user, "bot_blocked_at", None) is None:
+                    user.bot_blocked_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                    await session.commit()
+            except Exception as e:
+                logger.error("Failed to send focus-finished notice for reminder %s: %s", reminder_id, e, exc_info=True)

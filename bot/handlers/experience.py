@@ -170,7 +170,8 @@ async def render_list(message, dao, user, l10n, context, page, *, edit=True, und
             ) + " · " + when
         if paused:
             when = l10n["habit_paused_until"].format(date=format_time(task.paused_until, user.timezone, fmt="%d.%m"))
-        lines.append(f"{index}. {task.reminder_text[:180]}\n{when}")
+        attach_badge = " 📎" if getattr(task, "media_file_id", None) else ""
+        lines.append(f"{index}. {task.reminder_text[:180]}{attach_badge}\n{when}")
         entry_row = []  # this entry's own button row: primary action (if any), then Edit
         short_name = _button_name(task.reminder_text)
         if task.is_habit or task.is_fluid_habit:
@@ -342,7 +343,7 @@ async def task_action(
     await state.clear()
     await state.update_data(nav_token=token, nav_page=page)
     if action == "detail":
-        from bot.handlers.reminders_shared import _rrule_text
+        from bot.handlers.reminders_shared import _format_remind_before_label, _rrule_text
 
         builder = InlineKeyboardBuilder()
         actions = [("rename_button", "rename"), ("btn_delete", "delete")]
@@ -352,6 +353,8 @@ async def task_action(
             actions[1:1] = [("btn_edit_time", "time"), ("btn_snooze", "snooze"), ("btn_task_settings", "settings")]
         for key, name in actions:
             builder.row(_button(l10n[key], callbacks(context, page, name, rid)))
+        if not task.is_fluid_habit:
+            builder.row(_button(l10n.get("btn_focus_25m", "🎯 Focus 25m"), f"focus_start_{rid}_25"))
         if task.is_habit or task.is_fluid_habit:
             builder.row(_button(l10n["habit_btn_pause"], f"habit_pause_{rid}"))
         builder.row(_button(l10n["close_settings"], f"nav:{token}:{page}"))
@@ -366,6 +369,12 @@ async def task_action(
             + "\n"
             + _rrule_text(task, l10n)
         )
+        if getattr(task, "remind_before_minutes", None):
+            schedule += "\n" + l10n.get("pre_reminder_preview", "⏳ Advance notice: {value}").format(
+                value=_format_remind_before_label(task.remind_before_minutes, l10n)
+            )
+        if getattr(task, "media_file_id", None):
+            schedule += "\n" + l10n.get("media_attached_note", "📎 Attachment saved")
         if task.snoozed_until is not None and task.snoozed_until > datetime.now(timezone.utc).replace(tzinfo=None):
             schedule += "\n" + l10n["snoozed_until_short"].format(
                 time=format_time(task.snoozed_until, user.timezone, fmt="%d.%m %H:%M")
@@ -458,16 +467,23 @@ async def task_action(
         if task.status == "completed":
             await callback.answer(l10n["already_done"])
             return await render_list(callback.message, reminder_dao, user, l10n, context, page)
-        await reminder_dao.mark_done(rid)
-        if task.is_recurring:
-            task.completed_for_execution_time = task.execution_time
+        from bot.handlers.reminders_shared import advance_after_completion_if_needed
+
+        next_after_done = advance_after_completion_if_needed(task, user.timezone, scheduler_service)
+        if next_after_done is None:
+            await reminder_dao.mark_done(rid)
+            if task.is_recurring:
+                task.completed_for_execution_time = task.execution_time
         await reminder_dao.session.commit()
-        if not task.is_recurring:
+        if not task.is_recurring and next_after_done is None:
             scheduler_service.remove_reminder_job(rid)
         scheduler_service.remove_nagging_job(rid)
         if hasattr(scheduler_service, "remove_snooze_job"):
             scheduler_service.remove_snooze_job(rid)
-        await render_list(callback.message, reminder_dao, user, l10n, context, page, undo_done=rid)
+        await render_list(
+            callback.message, reminder_dao, user, l10n, context, page,
+            undo_done=None if next_after_done is not None else rid,
+        )
     elif action == "undone":
         from bot.handlers.reminders_completion import callback_done_undo
 

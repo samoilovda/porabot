@@ -21,6 +21,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.database.dao.reminder import ReminderDAO
 from bot.database.models import User
 from bot.handlers.reminders_shared import (
+    _edit_message_text_or_caption,
     active_habit_cycle_ts,
     is_historical_habit_cycle,
     series_next_line,
@@ -256,10 +257,11 @@ async def callback_snooze_act(
         # today; this fallback is just defensive against any future
         # message shape, or a message this same done-keyboard gets
         # attached to from outside this reminder-send path.)
-        original_text = callback.message.text or callback.message.caption or ""
+        original_text = callback.message.text or getattr(callback.message, "caption", None) or ""
         snooze_text = f"{escape_markdown_v2(original_text)}\n\n{snoozed_line}"
         try:
-            await callback.message.edit_text(
+            await _edit_message_text_or_caption(
+                callback.message,
                 snooze_text,
                 reply_markup=None,
                 parse_mode="MarkdownV2",

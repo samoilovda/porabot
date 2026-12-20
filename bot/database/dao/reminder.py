@@ -146,6 +146,8 @@ class ReminderDAO(BaseDAO[Reminder]):
         *,
         is_recurring: bool = False,
         rrule_string: Optional[str] = None,
+        repeat_after_completion: bool = False,
+        remind_before_minutes: Optional[int] = None,
         is_habit: bool = False,
         is_fluid_habit: bool = False,
         fluid_mode: Optional[str] = None,
@@ -153,6 +155,8 @@ class ReminderDAO(BaseDAO[Reminder]):
         nagging_max_repeats: int = 3,
         tags: Optional[str] = None,
         priority: Optional[int] = None,
+        media_file_id: Optional[str] = None,
+        media_type: Optional[str] = None,
     ) -> Reminder:
         """Insert a new reminder, flush, and return it with `id` populated.
 
@@ -204,6 +208,12 @@ class ReminderDAO(BaseDAO[Reminder]):
             execution_time=execution_time,
             is_recurring=is_recurring,
             rrule_string=rrule_string,
+            repeat_after_completion=bool(repeat_after_completion and is_recurring and rrule_string),
+            remind_before_minutes=(
+                int(remind_before_minutes)
+                if remind_before_minutes is not None and int(remind_before_minutes) > 0
+                else None
+            ),
             is_habit=(is_habit or is_fluid_habit),
             is_fluid_habit=is_fluid_habit,
             fluid_mode=fluid_mode,
@@ -216,6 +226,8 @@ class ReminderDAO(BaseDAO[Reminder]):
             nagging_max_repeats=nagging_max_repeats,
             tags=tags,
             priority=priority,
+            media_file_id=media_file_id,
+            media_type=media_type,
         )
         self.session.add(reminder)
         await self.session.flush()  # Flush to populate auto-generated ID

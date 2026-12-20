@@ -20,8 +20,10 @@ from bot.database.dao.reminder import ReminderDAO
 from bot.database.models import ReminderKind, User
 from bot.database.models import is_habit_like as _is_habit_like
 from bot.handlers.reminders_shared import (
+    _edit_message_text_or_caption,
     _parse_id_suffix,
     _pick_done_reply,
+    advance_after_completion_if_needed,
     is_historical_habit_cycle,
     pending_snooze_matches,
 )
@@ -171,9 +173,11 @@ async def _mark_wrapup_task_done(
                 due_at_utc_naive=due_at,
             )
 
-    await reminder_dao.mark_done(reminder_id)
-    if not reminder.is_recurring:
-        scheduler_service.remove_reminder_job(reminder_id)
+    next_after_done = advance_after_completion_if_needed(reminder, user_tz, scheduler_service)
+    if next_after_done is None:
+        await reminder_dao.mark_done(reminder_id)
+        if not reminder.is_recurring:
+            scheduler_service.remove_reminder_job(reminder_id)
     scheduler_service.remove_nagging_job(reminder_id)
     if hasattr(scheduler_service, "remove_snooze_job"):
         scheduler_service.remove_snooze_job(reminder_id)
@@ -382,8 +386,9 @@ async def callback_task_done(
             local_date=datetime.now(tz).date().isoformat(),
         )
         try:
-            done_text = f"{escape_markdown_v2(callback.message.text)}\n\n{_pick_done_reply(l10n)}"
-            await callback.message.edit_text(done_text, reply_markup=None, parse_mode="MarkdownV2")
+            orig_text = callback.message.text or getattr(callback.message, "caption", None) or ""
+            done_text = f"{escape_markdown_v2(orig_text)}\n\n{_pick_done_reply(l10n)}"
+            await _edit_message_text_or_caption(callback.message, done_text, reply_markup=None, parse_mode="MarkdownV2")
         except TelegramBadRequest:
             pass
         await callback.answer(l10n["btn_done"])
@@ -415,24 +420,35 @@ async def callback_task_done(
 
     had_snooze = getattr(reminder, "snoozed_until", None) is not None
     close_snooze = await pending_snooze_matches(reminder, cycle_due_ts, reminder_dao, scheduler_service)
+    next_after_done = None
     if historical:
         if close_snooze:
             reminder.snoozed_until = None
     else:
-        await reminder_dao.mark_done(
-            reminder_id, due_at=cycle_due_at_utc_naive, preserve_snooze=had_snooze and not close_snooze,
-        )
-    if close_snooze:
+        next_after_done = advance_after_completion_if_needed(reminder, user.timezone, scheduler_service)
+        if next_after_done is None:
+            await reminder_dao.mark_done(
+                reminder_id, due_at=cycle_due_at_utc_naive, preserve_snooze=had_snooze and not close_snooze,
+            )
+    if close_snooze or next_after_done is not None:
         await reminder_dao.session.commit()
-        scheduler_service.remove_snooze_job(reminder_id, cycle_due_ts=cycle_due_ts)
+        if close_snooze and hasattr(scheduler_service, "remove_snooze_job"):
+            scheduler_service.remove_snooze_job(reminder_id, cycle_due_ts=cycle_due_ts)
     if not historical:
-        if not reminder.is_recurring:
+        if not reminder.is_recurring and next_after_done is None:
             scheduler_service.remove_reminder_job(reminder_id)
         scheduler_service.remove_nagging_job(reminder_id)
 
     try:
-        done_text = f"{escape_markdown_v2(callback.message.text)}\n\n{_pick_done_reply(l10n)}"
-        await callback.message.edit_text(
+        orig_text = callback.message.text or getattr(callback.message, "caption", None) or ""
+        done_text = f"{escape_markdown_v2(orig_text)}\n\n{_pick_done_reply(l10n)}"
+        if next_after_done is not None:
+            next_str = format_time(next_after_done, user.timezone, user.show_utc_offset, "%d.%m %H:%M")
+            done_text += "\n" + l10n.get(
+                "repeat_after_done_next", "🔄 Next reminder: {time}"
+            ).format(time=escape_markdown_v2(next_str))
+        await _edit_message_text_or_caption(
+            callback.message,
             done_text,
             reply_markup=get_done_followup_keyboard(
                 reminder_id=reminder.id,
@@ -620,8 +636,9 @@ async def callback_not_relevant(
     scheduler_service.remove_nagging_job(reminder.id)
 
     try:
-        saved_text = f"{escape_markdown(callback.message.text)}\n\n{l10n['not_relevant_saved']}"
-        await callback.message.edit_text(saved_text, reply_markup=None, parse_mode="Markdown")
+        orig_text = callback.message.text or getattr(callback.message, "caption", None) or ""
+        saved_text = f"{escape_markdown(orig_text)}\n\n{l10n['not_relevant_saved']}"
+        await _edit_message_text_or_caption(callback.message, saved_text, reply_markup=None, parse_mode="Markdown")
     except TelegramBadRequest:
         pass  # Concurrent tap — safe to ignore
     await callback.answer(l10n["not_relevant_saved"])

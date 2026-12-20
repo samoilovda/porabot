@@ -234,18 +234,9 @@ class Reminder(Base):
         nullable=False  # Required - can't create empty reminders
     )
 
-    # A-28: dead schema. Declared for an attach-a-photo/video-to-a-reminder
-    # feature that was never actually built — no creation flow ever
-    # populates either column, and no notification/list/export path ever
-    # reads them. Left as real, nullable, always-NULL columns rather than
-    # dropped outright: dropping a column needs a migration tool this
-    # codebase doesn't have yet (see docs/audits/2026-09-22-audit.md#a-27),
-    # and a bare SQLite `ALTER TABLE ... DROP COLUMN` on every deployment's
-    # already-live database is not something to improvise here. What WAS
-    # safe to remove — ReminderDAO.create_reminder's matching (also always-
-    # None-in-practice) parameters — is gone; nothing constructed a
-    # Reminder with an actual value for either field even once these
-    # existed.
+    # Optional Telegram attachment (photo/document/video/audio/voice) saved
+    # from a direct or forwarded media message and sent back when the reminder
+    # fires. NULL for plain text reminders.
     media_file_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     media_type: Mapped[Optional[str]] = mapped_column(String, nullable=True)
 
@@ -299,6 +290,22 @@ class Reminder(Base):
     # (falls back to execution_time at that point, same as every call site
     # falls back to execution_time when this is still NULL).
     rrule_dtstart: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    # When True (with is_recurring + rrule_string), the next occurrence is
+    # computed relative to actual completion time instead of advancing on the
+    # calendar schedule when the notification fires.
+    repeat_after_completion: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default="0",
+        nullable=False,
+    )
+
+    # Optional advance notice in minutes before execution_time (NULL/0 = off).
+    remind_before_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Naive-UTC execution_time for which the pre-reminder was already sent,
+    # preventing duplicate advance pings across restarts/reconciles.
+    pre_reminded_for_time: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     # Habit streak tracking.
     habit_streak_current: Mapped[int] = mapped_column(

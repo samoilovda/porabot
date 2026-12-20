@@ -28,6 +28,7 @@ from bot.handlers.reminders_shared import (
     _COMPLETED_HISTORY_LIMIT,
     _NAG_LIMIT_MAX,
     _NAG_LIMIT_MIN,
+    _format_remind_before_label,
     _message_task_key,
     _parse_id_suffix,
     _remove_keyboard_after_delay,
@@ -48,7 +49,7 @@ from bot.states.reminder import ReminderWizard
 from bot.utils.markdown import escape_markdown, escape_markdown_v2
 from bot.utils.pagination import limit_items, preview_line
 from bot.utils.telegram import safe_edit_text
-from bot.utils.time_ext import format_time, next_occurrence_utc, to_utc_aware
+from bot.utils.time_ext import format_time, next_occurrence_after_completion_utc, next_occurrence_utc, to_utc_aware
 
 router = Router(name="reminders_listing")
 logger = logging.getLogger(__name__)
@@ -93,6 +94,7 @@ async def callback_task_settings(
             reminder.is_nagging,
             reminder.nagging_max_repeats,
             _rrule_text(reminder, l10n),
+            remind_before_label=_format_remind_before_label(getattr(reminder, "remind_before_minutes", None), l10n),
         ),
     )
     await callback.answer()
@@ -194,6 +196,7 @@ async def callback_undo_delete(
             reminder.is_nagging,
             reminder.nagging_max_repeats,
             _rrule_text(reminder, l10n),
+            remind_before_label=_format_remind_before_label(getattr(reminder, "remind_before_minutes", None), l10n),
         ),
         parse_mode="MarkdownV2",
     )
@@ -321,18 +324,30 @@ async def callback_recovery_done_all(
         await reminder_dao.mark_done(task.id)
         if task.is_recurring and task.rrule_string:
             try:
-                next_run_utc_naive = next_occurrence_utc(
-                    task.rrule_string,
-                    getattr(task, "rrule_dtstart", None) or task.execution_time,  # A-02
-                    user.timezone,
-                    now_utc.replace(tzinfo=None),
-                )
+                if getattr(task, "repeat_after_completion", False):
+                    next_run_utc_naive = next_occurrence_after_completion_utc(
+                        task.rrule_string,
+                        task.execution_time,
+                        user.timezone,
+                        now_utc.replace(tzinfo=None),
+                    )
+                else:
+                    next_run_utc_naive = next_occurrence_utc(
+                        task.rrule_string,
+                        getattr(task, "rrule_dtstart", None) or task.execution_time,  # A-02
+                        user.timezone,
+                        now_utc.replace(tzinfo=None),
+                    )
             except Exception:
                 next_run_utc_naive = None
 
             if next_run_utc_naive:
                 task.execution_time = next_run_utc_naive
                 task.completed_for_execution_time = None
+                task.pre_reminded_for_time = None
+                if getattr(task, "repeat_after_completion", False):
+                    task.rrule_dtstart = next_run_utc_naive
+                    task.last_fired_at = None
                 scheduler_plan.append(("schedule", task.id, to_utc_aware(next_run_utc_naive), task.is_nagging))
             else:
                 scheduler_plan.append(("remove", task.id))
@@ -537,6 +552,7 @@ async def state_nag_limit(
             reminder.is_nagging,
             reminder.nagging_max_repeats,
             _rrule_text(reminder, l10n),
+            remind_before_label=_format_remind_before_label(getattr(reminder, "remind_before_minutes", None), l10n),
         ),
     )
 

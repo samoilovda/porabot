@@ -624,6 +624,7 @@ ES: dict[str, Any] = {
     'media_label_video': '🎬 Vídeo',
     'media_label_audio': '🎵 Audio',
     'media_label_voice': '🎤 Nota de voz',
+    'media_album_one_only': '📎 El recordatorio guarda solo un archivo del álbum; los demás no se guardan.',
     'media_attached_note': '📎 Archivo adjunto guardado',
 
     # Completion-based repeat

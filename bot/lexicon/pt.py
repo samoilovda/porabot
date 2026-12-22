@@ -624,6 +624,7 @@ PT: dict[str, Any] = {
     'media_label_video': '🎬 Vídeo',
     'media_label_audio': '🎵 Áudio',
     'media_label_voice': '🎤 Mensagem de voz',
+    'media_album_one_only': '📎 O lembrete guarda apenas um anexo do álbum; os outros não são salvos.',
     'media_attached_note': '📎 Anexo salvo',
 
     # Completion-based repeat

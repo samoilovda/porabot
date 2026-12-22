@@ -624,6 +624,7 @@ EN: dict[str, Any] = {
     'media_label_video': '🎬 Video',
     'media_label_audio': '🎵 Audio',
     'media_label_voice': '🎤 Voice message',
+    'media_album_one_only': '📎 A reminder keeps only one attachment from an album; the rest are not saved.',
     'media_attached_note': '📎 Attachment saved',
 
     # Completion-based repeat

@@ -624,6 +624,7 @@ RU: dict[str, Any] = {
     'media_label_video': '🎬 Видео',
     'media_label_audio': '🎵 Аудио',
     'media_label_voice': '🎤 Голосовое сообщение',
+    'media_album_one_only': '📎 К напоминанию прикрепляется только одно вложение из альбома, остальные не сохранены.',
     'media_attached_note': '📎 Вложение сохранено',
 
     # Completion-based repeat

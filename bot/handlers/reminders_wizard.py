@@ -8,6 +8,7 @@ docstring for the full module family and why).
 import logging
 import re
 import secrets
+from collections import OrderedDict
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -57,6 +58,52 @@ logger = logging.getLogger(__name__)
 # bot/handlers/menu.py (registered on an earlier router) so they can't be
 # swallowed by another router's stateful FSM handlers.
 
+# Telegram delivers an album as separate messages, a reminder holds one
+# attachment. (chat id, media_group_id) -> the first item had a caption /
+# the user has been told that only one item is kept. Lives in memory: the
+# items of one album arrive within seconds.
+_albums: OrderedDict[tuple[int, str], dict[str, bool]] = OrderedDict()
+_MAX_ALBUMS = 200
+
+
+def _album_key(message: Any) -> tuple[int, str] | None:
+    group_id = getattr(message, "media_group_id", None)
+    return (message.chat.id, group_id) if group_id else None
+
+
+def _remember_album(message: Any) -> None:
+    key = _album_key(message)
+    if key is None:
+        return
+    known = _albums.setdefault(key, {"caption": False, "told": False})
+    known["caption"] = known["caption"] or bool((message.caption or "").strip())
+    while len(_albums) > _MAX_ALBUMS:
+        _albums.popitem(last=False)
+
+
+async def _is_album_tail(message: Message) -> bool:
+    return _album_key(message) in _albums
+
+
+# Registered first and for any state: the first item has usually moved the
+# dialog on to picking a time already.
+@router.message(F.media_group_id, _is_album_tail)
+async def handle_album_tail(
+    message: Message, state: FSMContext, user: User, l10n: dict[str, Any],
+    reminder_dao: ReminderDAO, scheduler_service: SchedulerService,
+) -> None:
+    known = _albums[_album_key(message)]
+    if not known["caption"] and (message.caption or "").strip():
+        # The album's phrase sits on a later item: that one is the task, the
+        # "when?" asked about the first item is dropped.
+        await state.clear()
+        handler = handle_forwarded_task if message.forward_origin else handle_media_task
+        await handler(message, state, user, l10n, reminder_dao, scheduler_service)
+    if not known["told"]:
+        known["told"] = True
+        await message.answer(l10n["media_album_one_only"], parse_mode=None)
+
+
 @router.message(StateFilter(None), F.forward_origin)
 async def handle_forwarded_task(
     message: Message, state: FSMContext, user: User, l10n: dict[str, Any],
@@ -64,6 +111,7 @@ async def handle_forwarded_task(
 ) -> None:
     """Extract text and/or supported media from a forwarded message and route
     it through the wizard."""
+    _remember_album(message)
     text = message.text or message.caption
     media_file_id, media_type, media_label = _extract_media(message, l10n)
     if not text and not media_file_id:
@@ -156,6 +204,7 @@ async def handle_media_task(
     If a caption is present, parse it just like a text reminder; otherwise use
     a short attachment label and open the time-selection keyboard directly.
     """
+    _remember_album(message)
     media_file_id, media_type, media_label = _extract_media(message, l10n)
     if not media_file_id:
         await message.answer(l10n.get("text_only_hint", "📝 I can only understand text right now. Send your reminder as a text message."))

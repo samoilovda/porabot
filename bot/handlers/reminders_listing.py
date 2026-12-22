@@ -43,13 +43,14 @@ from bot.keyboards.inline import (
     get_filter_menu_keyboard,
     get_undo_delete_keyboard,
 )
+from bot.services.completion_cycle import apply_cycle_jobs, close_cycle, is_completion_based
 from bot.services.missed_recovery import RECOVERY_DIGEST_LIMIT
-from bot.services.scheduler import SchedulerService
+from bot.services.scheduler import SchedulerService, drop_focus_timer, sync_pre_reminder
 from bot.states.reminder import ReminderWizard
 from bot.utils.markdown import escape_markdown, escape_markdown_v2
 from bot.utils.pagination import limit_items, preview_line
 from bot.utils.telegram import safe_edit_text
-from bot.utils.time_ext import format_time, next_occurrence_after_completion_utc, next_occurrence_utc, to_utc_aware
+from bot.utils.time_ext import format_time, next_occurrence_utc, to_utc_aware
 
 router = Router(name="reminders_listing")
 logger = logging.getLogger(__name__)
@@ -300,7 +301,8 @@ async def callback_recovery_done_all(
     # there's nothing to roll back on the scheduler side because nothing
     # was touched there yet.
     now_utc = datetime.now(timezone.utc)
-    scheduler_plan: list[tuple] = []  # ("schedule", task_id, run_at_utc, is_nagging) | ("remove", task_id)
+    # ("schedule", task_id, run_at_utc, task) | ("cycle", task_id, task) | ("remove", task_id)
+    scheduler_plan: list[tuple] = []
     for task in overdue:
         if _is_habit_like(task):
             due_at = task.habit_active_due_at or task.execution_time
@@ -321,23 +323,21 @@ async def callback_recovery_done_all(
                         source="recovery",
                         due_at_utc_naive=due_at,
                     )
+        if is_completion_based(task):
+            await close_cycle(
+                reminder_dao, task, user.timezone, done=True, now_utc_naive=now_utc.replace(tzinfo=None)
+            )
+            scheduler_plan.append(("cycle", task.id, task))
+            continue
         await reminder_dao.mark_done(task.id)
         if task.is_recurring and task.rrule_string:
             try:
-                if getattr(task, "repeat_after_completion", False):
-                    next_run_utc_naive = next_occurrence_after_completion_utc(
-                        task.rrule_string,
-                        task.execution_time,
-                        user.timezone,
-                        now_utc.replace(tzinfo=None),
-                    )
-                else:
-                    next_run_utc_naive = next_occurrence_utc(
-                        task.rrule_string,
-                        getattr(task, "rrule_dtstart", None) or task.execution_time,  # A-02
-                        user.timezone,
-                        now_utc.replace(tzinfo=None),
-                    )
+                next_run_utc_naive = next_occurrence_utc(
+                    task.rrule_string,
+                    getattr(task, "rrule_dtstart", None) or task.execution_time,  # A-02
+                    user.timezone,
+                    now_utc.replace(tzinfo=None),
+                )
             except Exception:
                 next_run_utc_naive = None
 
@@ -345,10 +345,7 @@ async def callback_recovery_done_all(
                 task.execution_time = next_run_utc_naive
                 task.completed_for_execution_time = None
                 task.pre_reminded_for_time = None
-                if getattr(task, "repeat_after_completion", False):
-                    task.rrule_dtstart = next_run_utc_naive
-                    task.last_fired_at = None
-                scheduler_plan.append(("schedule", task.id, to_utc_aware(next_run_utc_naive), task.is_nagging))
+                scheduler_plan.append(("schedule", task.id, to_utc_aware(next_run_utc_naive), task))
             else:
                 scheduler_plan.append(("remove", task.id))
         else:
@@ -369,10 +366,14 @@ async def callback_recovery_done_all(
 
     for action in scheduler_plan:
         task_id = action[1]
+        if action[0] == "cycle":
+            apply_cycle_jobs(scheduler_service, action[2])
+            continue
         if action[0] == "schedule":
-            _, _, run_at_utc, is_nagging = action
+            _, _, run_at_utc, task = action
             try:
-                scheduler_service.schedule_reminder(task_id, run_at_utc, is_nagging=is_nagging)
+                scheduler_service.schedule_reminder(task_id, run_at_utc, is_nagging=task.is_nagging)
+                sync_pre_reminder(scheduler_service, task)
             except Exception as e:
                 # DB state is already durable regardless — a scheduling
                 # failure here just means THIS ONE task's next occurrence
@@ -382,6 +383,9 @@ async def callback_recovery_done_all(
         else:
             scheduler_service.remove_reminder_job(task_id)
         scheduler_service.remove_nagging_job(task_id)
+
+    for task in overdue:
+        drop_focus_timer(scheduler_service, task)
 
     summary=l10n.get("recovery_done_all_done", "Marked {count} overdue tasks as done.").format(count=len(overdue))
     if batch_context is not None:
@@ -450,6 +454,7 @@ async def callback_recovery_snooze_all(
                 )
             else:
                 scheduler_service.schedule_reminder(task.id, new_time, is_nagging=task.is_nagging)
+                sync_pre_reminder(scheduler_service, task)
         except Exception as e:
             # DB state is already durable regardless — see
             # callback_recovery_done_all's comment on the same pattern.

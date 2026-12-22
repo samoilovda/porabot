@@ -425,11 +425,19 @@ def get_pre_reminder_keyboard(
     return builder.as_markup()
 
 
-def get_pre_reminder_notice_keyboard(reminder_id: int, l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+def _done_callback(reminder_id: int, cycle_due_ts: Optional[int]) -> str:
+    """Done names the occurrence it is about: on an advance notice that is one
+    still ahead, which a bare id cannot tell from the one that fired last."""
+    return f"done_task_{reminder_id}" if cycle_due_ts is None else f"done_task_{reminder_id}_{int(cycle_due_ts)}"
+
+
+def get_pre_reminder_notice_keyboard(
+    reminder_id: int, l10n: dict[str, Any], *, cycle_due_ts: Optional[int] = None
+) -> InlineKeyboardMarkup:
     """Compact keyboard on an advance pre-reminder ping."""
     builder = InlineKeyboardBuilder()
     builder.row(
-        InlineKeyboardButton(text=l10n["btn_done"], callback_data=f"done_task_{reminder_id}"),
+        InlineKeyboardButton(text=l10n["btn_done"], callback_data=_done_callback(reminder_id, cycle_due_ts)),
         InlineKeyboardButton(
             text=l10n.get("btn_focus_25m", "🎯 Focus 25m"),
             callback_data=f"focus_start_{reminder_id}_25",
@@ -439,11 +447,13 @@ def get_pre_reminder_notice_keyboard(reminder_id: int, l10n: dict[str, Any]) -> 
     return builder.as_markup()
 
 
-def get_focus_running_keyboard(reminder_id: int, l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+def get_focus_running_keyboard(
+    reminder_id: int, l10n: dict[str, Any], *, cycle_due_ts: Optional[int] = None
+) -> InlineKeyboardMarkup:
     """Keyboard shown while a focus timer is running."""
     builder = InlineKeyboardBuilder()
     builder.row(
-        InlineKeyboardButton(text=l10n["btn_done"], callback_data=f"done_task_{reminder_id}"),
+        InlineKeyboardButton(text=l10n["btn_done"], callback_data=_done_callback(reminder_id, cycle_due_ts)),
         InlineKeyboardButton(
             text=l10n.get("btn_focus_stop", "⏹ Stop timer"),
             callback_data=f"focus_cancel_{reminder_id}",
@@ -452,10 +462,12 @@ def get_focus_running_keyboard(reminder_id: int, l10n: dict[str, Any]) -> Inline
     return builder.as_markup()
 
 
-def get_focus_finished_keyboard(reminder_id: int, l10n: dict[str, Any]) -> InlineKeyboardMarkup:
+def get_focus_finished_keyboard(
+    reminder_id: int, l10n: dict[str, Any], *, cycle_due_ts: Optional[int] = None
+) -> InlineKeyboardMarkup:
     """Keyboard shown when a focus session finishes."""
     builder = InlineKeyboardBuilder()
-    builder.row(InlineKeyboardButton(text=l10n["btn_done"], callback_data=f"done_task_{reminder_id}"))
+    builder.row(InlineKeyboardButton(text=l10n["btn_done"], callback_data=_done_callback(reminder_id, cycle_due_ts)))
     builder.row(
         InlineKeyboardButton(
             text=l10n.get("btn_focus_more_25m", "🎯 +25 min"),
@@ -600,6 +612,8 @@ def get_task_done_keyboard(
         )
     elif show_not_done:
         not_done_callback = f"not_relevant_{reminder_id}" if is_recurring else f"del_task_{reminder_id}"
+        if is_recurring and cycle_due_ts is not None:
+            not_done_callback = f"{not_done_callback}_{int(cycle_due_ts)}"
         builder.row(
             InlineKeyboardButton(
                 text=l10n["btn_not_done"],

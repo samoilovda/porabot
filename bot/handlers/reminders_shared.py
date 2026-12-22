@@ -30,14 +30,14 @@ from bot.keyboards.inline import (
     get_time_selection_keyboard,
 )
 from bot.lexicon import ALL_MENU_BUTTON_TEXTS
-from bot.services.scheduler import SchedulerService
+from bot.services.completion_cycle import current_cycle_ts, cycle_was_done, is_completion_based
+from bot.services.scheduler import SchedulerService, drop_focus_timer, sync_pre_reminder
 from bot.states.reminder import ReminderWizard
 from bot.utils.markdown import escape_markdown, escape_markdown_v2
 from bot.utils.tags import extract_tags_and_priority
 from bot.utils.telegram import safe_edit_text
 from bot.utils.time_ext import (
     format_time,
-    next_occurrence_after_completion_utc,
     next_occurrence_utc,
     to_utc_aware,
     to_utc_naive,
@@ -109,8 +109,15 @@ async def _edit_message_text_or_caption(
     if getattr(message, "text", None) is not None or not hasattr(message, "edit_caption"):
         await message.edit_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
     else:
-        caption = text if len(text) <= _TELEGRAM_CAPTION_LIMIT else text[: _TELEGRAM_CAPTION_LIMIT - 1] + "…"
-        await message.edit_caption(caption=caption, reply_markup=reply_markup, parse_mode=parse_mode)
+        try:
+            await message.edit_caption(caption=text, reply_markup=reply_markup, parse_mode=parse_mode)
+        except TelegramBadRequest:
+            # Telegram counts the caption without the markup, so only it knows
+            # when the text does not fit; cutting marked-up text breaks it.
+            # The buttons still have to change.
+            if len(text) <= _TELEGRAM_CAPTION_LIMIT:
+                raise
+            await message.edit_reply_markup(reply_markup=reply_markup)
 
 
 # ---------------------------------------------------------------------------
@@ -178,66 +185,26 @@ def _format_remind_before_label(minutes: Optional[int], l10n: dict[str, Any]) ->
     return l10n.get("pre_custom_minutes", "{n} min").format(n=val)
 
 
-def _sync_pre_reminder(scheduler_service: Any, reminder: Any, execution_time_utc: datetime) -> None:
-    """Keep the ``pre_<id>`` job in sync with *reminder.remind_before_minutes*."""
-    if not hasattr(scheduler_service, "schedule_pre_reminder"):
-        return
-    minutes = getattr(reminder, "remind_before_minutes", None)
-    if minutes and int(minutes) > 0:
-        scheduler_service.schedule_pre_reminder(reminder.id, to_utc_aware(execution_time_utc), int(minutes))
-    elif hasattr(scheduler_service, "remove_pre_reminder_job"):
-        scheduler_service.remove_pre_reminder_job(reminder.id)
-
-
-def advance_after_completion_if_needed(
-    reminder: Any,
-    user_tz: str,
-    scheduler_service: Any,
-    now_utc_naive: Optional[datetime] = None,
-) -> Optional[datetime]:
-    """Advance a ``repeat_after_completion`` reminder relative to completion time
-    and reschedule its main + pre-reminder jobs. Returns the new naive-UTC
-    ``execution_time``, or None when not applicable."""
-    if not (
-        getattr(reminder, "is_recurring", False)
-        and getattr(reminder, "rrule_string", None)
-        and getattr(reminder, "repeat_after_completion", False)
+async def answer_stale_cycle(callback: Any, reminder_dao: ReminderDAO, reminder: Reminder,
+                             cycle_due_ts: Optional[int], l10n: dict[str, Any]) -> bool:
+    """A "repeat after completion" task moves when it is answered, so buttons
+    of an earlier notification must not close the occurrence it stands on
+    now. Answers the tap and returns True when *cycle_due_ts* is not current.
+    (Habits record an answer for their own earlier cycle instead.)"""
+    if (
+        cycle_due_ts is None or not is_completion_based(reminder) or is_habit_like(reminder)
+        or cycle_due_ts == current_cycle_ts(reminder)
     ):
-        return None
-    completed_at = now_utc_naive or datetime.now(timezone.utc).replace(tzinfo=None)
+        return False
     try:
-        next_run = next_occurrence_after_completion_utc(
-            reminder.rrule_string,
-            reminder.execution_time,
-            user_tz,
-            completed_at,
-        )
-    except (ValueError, TypeError) as e:
-        logger.error("Invalid rrule on completion-based advance for reminder %s: %s", reminder.id, e)
-        return None
-    if not next_run:
-        reminder.status = "completed"
-        reminder.completed_for_execution_time = reminder.execution_time
-        return None
-    reminder.status = "pending"
-    reminder.execution_time = next_run
-    reminder.rrule_dtstart = next_run
-    reminder.completed_for_execution_time = None
-    reminder.last_fired_at = None
-    reminder.pre_reminded_for_time = None
-    reminder.snoozed_until = None
-    reminder.snooze_count = 0
-    reminder.nagging_sent_count = 0
-    reminder.last_nag_chat_id = None
-    reminder.last_nag_message_id = None
-    reminder.completed_at = completed_at
-    scheduler_service.schedule_reminder(
-        reminder.id,
-        to_utc_aware(next_run),
-        is_nagging=bool(reminder.is_nagging),
-    )
-    _sync_pre_reminder(scheduler_service, reminder, next_run)
-    return next_run
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    if await cycle_was_done(reminder_dao, reminder, cycle_due_ts):
+        await callback.answer(l10n["already_done"])
+    else:
+        await callback.answer(l10n["context_expired"], show_alert=True)
+    return True
 
 
 def _rrule_text(reminder, l10n: dict[str, Any]) -> str:
@@ -402,7 +369,15 @@ def _reschedule_current_execution(reminder, user: User, scheduler_service: Sched
     run_at = to_utc_aware(reminder.execution_time)
     if run_at > now:
         scheduler_service.schedule_reminder(reminder.id, run_at, is_nagging=reminder.is_nagging)
-        _sync_pre_reminder(scheduler_service, reminder, run_at)
+        sync_pre_reminder(scheduler_service, reminder)
+        return
+
+    if is_completion_based(reminder):
+        # Waiting for the user's answer on this very occurrence — it must not
+        # jump ahead. A pending job (delivery held back by quiet hours, a
+        # retry) stays; otherwise only the repeated signal may need a start.
+        if hasattr(scheduler_service, "resume_nagging_if_stalled"):
+            scheduler_service.resume_nagging_if_stalled(reminder)
         return
 
     if reminder.is_recurring and reminder.rrule_string:
@@ -421,7 +396,7 @@ def _reschedule_current_execution(reminder, user: User, scheduler_service: Sched
             scheduler_service.schedule_reminder(
                 reminder.id, to_utc_aware(next_run_utc_naive), is_nagging=reminder.is_nagging
             )
-            _sync_pre_reminder(scheduler_service, reminder, next_run_utc_naive)
+            sync_pre_reminder(scheduler_service, reminder)
             return
 
     scheduler_service.remove_reminder_job(reminder.id)
@@ -521,6 +496,7 @@ async def _soft_delete_reminder(
         return False
     scheduler_service.remove_reminder_job(reminder.id)  # also removes the snz_ job
     scheduler_service.remove_nagging_job(reminder.id)
+    drop_focus_timer(scheduler_service, reminder)
     return True
 
 
@@ -959,7 +935,7 @@ async def _save_and_show_edit(
                 to_utc_aware(execution_time),
                 is_nagging=new_reminder.is_nagging,
             )
-            _sync_pre_reminder(scheduler_service, new_reminder, execution_time)
+            sync_pre_reminder(scheduler_service, new_reminder)
     except Exception as e:
         logger.error("Failed to schedule reminder %s: %s", new_reminder.id, e, exc_info=True)
         # Critical: rollback DAO changes when scheduling failed, otherwise reminder
@@ -998,6 +974,7 @@ async def _save_and_show_edit(
                     scheduler_service.schedule_reminder(
                         new_reminder.id, to_utc_aware(new_reminder.execution_time), is_nagging=new_reminder.is_nagging,
                     )
+                    sync_pre_reminder(scheduler_service, new_reminder)
             except Exception as restore_e:
                 logger.error(
                     "Failed to restore prior job for reminder %s after commit failure: %s",

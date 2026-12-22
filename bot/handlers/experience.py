@@ -16,7 +16,7 @@ from bot.database.models import UiContext, User
 from bot.keyboards.inline import callback_button as _button
 from bot.lexicon import plural
 from bot.services.habit_pause import is_paused
-from bot.services.scheduler import SchedulerService
+from bot.services.scheduler import SchedulerService, drop_focus_timer
 from bot.services.ui_context import create_context, get_context
 from bot.utils.fluid_habit import fluid_time_label
 from bot.utils.telegram import safe_edit_text
@@ -467,23 +467,24 @@ async def task_action(
         if task.status == "completed":
             await callback.answer(l10n["already_done"])
             return await render_list(callback.message, reminder_dao, user, l10n, context, page)
-        from bot.handlers.reminders_shared import advance_after_completion_if_needed
+        from bot.services.completion_cycle import apply_cycle_jobs, close_cycle, is_completion_based
 
-        next_after_done = advance_after_completion_if_needed(task, user.timezone, scheduler_service)
-        if next_after_done is None:
+        if is_completion_based(task):
+            await close_cycle(reminder_dao, task, user.timezone, done=True)
+            await reminder_dao.session.commit()
+            apply_cycle_jobs(scheduler_service, task)
+        else:
             await reminder_dao.mark_done(rid)
             if task.is_recurring:
                 task.completed_for_execution_time = task.execution_time
-        await reminder_dao.session.commit()
-        if not task.is_recurring and next_after_done is None:
-            scheduler_service.remove_reminder_job(rid)
-        scheduler_service.remove_nagging_job(rid)
-        if hasattr(scheduler_service, "remove_snooze_job"):
-            scheduler_service.remove_snooze_job(rid)
-        await render_list(
-            callback.message, reminder_dao, user, l10n, context, page,
-            undo_done=None if next_after_done is not None else rid,
-        )
+            await reminder_dao.session.commit()
+            if not task.is_recurring:
+                scheduler_service.remove_reminder_job(rid)
+            drop_focus_timer(scheduler_service, task)
+            scheduler_service.remove_nagging_job(rid)
+            if hasattr(scheduler_service, "remove_snooze_job"):
+                scheduler_service.remove_snooze_job(rid)
+        await render_list(callback.message, reminder_dao, user, l10n, context, page, undo_done=rid)
     elif action == "undone":
         from bot.handlers.reminders_completion import callback_done_undo
 
@@ -526,6 +527,7 @@ async def rename_input(
 
 
 async def habit_action(callback, task, cycle, action, dao, events, scheduler, user, l10n):
+    from bot.services.completion_cycle import apply_cycle_jobs, is_completion_based, schedule_reopened
     from bot.services.habit_completion import set_daily_completion
 
     today = datetime.now(resolve_timezone(user.timezone)).date()
@@ -557,7 +559,14 @@ async def habit_action(callback, task, cycle, action, dao, events, scheduler, us
         ):
             return await callback.answer(l10n["invalid_action"], show_alert=True)
     changed = await set_daily_completion(dao, events, task, user, due, undo=action == "habitundo")
-    if changed:
+    if changed and is_completion_based(task):
+        if action == "habitundo":
+            scheduler.remove_nagging_job(task.id)
+            schedule_reopened(scheduler, task)
+        else:
+            apply_cycle_jobs(scheduler, task)
+    elif changed:
+        drop_focus_timer(scheduler, task)
         scheduler.remove_nagging_job(task.id)
         if task.is_fluid_habit:
             scheduler.remove_reminder_job(task.id)

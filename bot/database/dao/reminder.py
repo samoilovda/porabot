@@ -84,6 +84,40 @@ class ReminderDAO(BaseDAO[Reminder]):
                 return cycle_due_ts
         return None
 
+    # How long Undo can bring a completed "repeat after completion" cycle back.
+    CLOSED_CYCLE_LIFETIME = timedelta(days=2)
+
+    async def save_closed_cycle(self, reminder: Reminder, payload: dict) -> None:
+        """Remember what the last closed cycle of a "repeat after completion"
+        reminder looked like (bot/services/completion_cycle.py), for Undo."""
+        stmt = insert(UiContext).values(
+            token=f"c{reminder.id:015x}", user_id=reminder.user_id, kind="closedcycle",
+            payload_json=json.dumps(payload),
+            expires_at=datetime.now(pytz.UTC).replace(tzinfo=None) + self.CLOSED_CYCLE_LIFETIME,
+        )
+        await self.session.execute(stmt.on_conflict_do_update(
+            index_elements=[UiContext.token],
+            set_={
+                "user_id": stmt.excluded.user_id,
+                "payload_json": stmt.excluded.payload_json,
+                "expires_at": stmt.excluded.expires_at,
+            },
+        ))
+
+    async def get_closed_cycle(self, reminder: Reminder) -> Optional[dict]:
+        payload = await self.session.scalar(select(UiContext.payload_json).where(
+            UiContext.token == f"c{reminder.id:015x}",
+            UiContext.user_id == reminder.user_id,
+            UiContext.kind == "closedcycle",
+            UiContext.expires_at > datetime.now(pytz.UTC).replace(tzinfo=None),
+        ))
+        return json.loads(payload) if payload is not None else None
+
+    async def drop_closed_cycle(self, reminder: Reminder) -> None:
+        await self.session.execute(delete(UiContext).where(
+            UiContext.token == f"c{reminder.id:015x}", UiContext.kind == "closedcycle",
+        ))
+
     async def cleanup_closed_snooze_contexts(self) -> None:
         active_snooze = select(Reminder.id).where(
             func.printf("%016x", Reminder.id) == UiContext.token,
@@ -317,7 +351,8 @@ class ReminderDAO(BaseDAO[Reminder]):
 
         Args:
             reminder_id: Primary key of reminder to mark as done
-            due_at: UTC-naive cycle timestamp from a fixed-habit notification, at second precision
+            due_at: UTC-naive cycle timestamp carried by the button, at second precision.
+                Equal to execution_time, it closes that cycle even ahead of time
             preserve_snooze: Keep a pending snooze when it belongs to a different cycle
 
         Returns:
@@ -346,7 +381,7 @@ class ReminderDAO(BaseDAO[Reminder]):
                 # If execution_time has already been rolled forward by scheduler
                 # (common path after reminder firing), do not hide the next cycle.
                 if due_at is None or execution_time_cmp.replace(microsecond=0) == due_at:
-                    if execution_time_cmp <= now_utc_naive:
+                    if due_at is not None or execution_time_cmp <= now_utc_naive:
                         reminder.completed_for_execution_time = reminder.execution_time
                     else:
                         reminder.completed_for_execution_time = None

@@ -61,7 +61,7 @@ def _extract_undo_callback_data(edit_text_mock: AsyncMock) -> str:
 
 async def test_undo_on_stale_done_message_does_not_revert_a_later_cycle(session_factory) -> None:
     scheduler_service = SchedulerService.__new__(SchedulerService)
-    scheduler_service.scheduler = SimpleNamespace(add_job=lambda *a, **k: None, get_job=lambda *a, **k: None)
+    scheduler_service.scheduler = SimpleNamespace(add_job=lambda *a, **k: None, get_job=lambda *a, **k: None, remove_job=lambda *a, **k: None)
     scheduler_service.remove_reminder_job = lambda *a, **k: None
     scheduler_service.remove_nagging_job = lambda *a, **k: None
 

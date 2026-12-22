@@ -624,6 +624,16 @@ class FsmState(Base):
         return f"<FsmState(chat_id={self.chat_id}, user_id={self.user_id}, state={self.state})>"
 
 
+def is_completion_based(reminder) -> bool:
+    """A "repeat after completion" series: it stays on the fired occurrence
+    until answered (see bot/services/completion_cycle.py)."""
+    return bool(
+        getattr(reminder, "is_recurring", False)
+        and getattr(reminder, "rrule_string", None)
+        and getattr(reminder, "repeat_after_completion", False)
+    )
+
+
 def is_habit_like(reminder) -> bool:
     """Detect reminders that participate in fixed-time habit streak tracking.
 

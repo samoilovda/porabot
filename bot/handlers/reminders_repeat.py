@@ -31,7 +31,6 @@ from bot.handlers.reminders_shared import (
     _reset_auto_delete,
     _rrule_end_label,
     _rrule_text,
-    _sync_pre_reminder,
     active_auto_delete_tasks,
 )
 from bot.keyboards.inline import (
@@ -42,9 +41,11 @@ from bot.keyboards.inline import (
     get_repeat_weekday_keyboard,
     get_undo_delete_keyboard,
 )
-from bot.services.scheduler import SchedulerService
+from bot.services.completion_cycle import remaining_count, with_count
+from bot.services.scheduler import SchedulerService, sync_pre_reminder
 from bot.states.reminder import ReminderWizard
 from bot.utils.markdown import escape_markdown
+from bot.utils.time_ext import occurrences_before
 from bot.utils.timezone import resolve_timezone
 
 router = Router(name="reminders_repeat")
@@ -497,7 +498,8 @@ async def state_rrb_end_until(
 
 @router.callback_query(F.data.startswith("rrb_mode_"))
 async def callback_rrb_toggle_mode(
-    callback: CallbackQuery, reminder_dao: ReminderDAO, user: User, l10n: dict[str, Any]
+    callback: CallbackQuery, reminder_dao: ReminderDAO, user: User, l10n: dict[str, Any],
+    scheduler_service: SchedulerService | None = None,
 ) -> None:
     reminder = await _get_owned_or_alert(callback, reminder_dao, user, l10n, "rrb_mode_")
     if not reminder:
@@ -508,8 +510,26 @@ async def callback_rrb_toggle_mode(
             show_alert=True,
         )
         return
-    reminder.repeat_after_completion = not bool(getattr(reminder, "repeat_after_completion", False))
+    turned_on = not bool(getattr(reminder, "repeat_after_completion", False))
+    if turned_on:
+        # From here on the series is counted from the occurrence it stands on
+        # and COUNT= holds what is left of it (see completion_cycle.close_cycle).
+        count = remaining_count(reminder.rrule_string)
+        if count is not None:
+            passed = occurrences_before(
+                reminder.rrule_string,
+                reminder.rrule_dtstart or reminder.execution_time,
+                user.timezone,
+                reminder.execution_time,
+            )
+            reminder.rrule_string = with_count(reminder.rrule_string, max(1, count - passed))
+        reminder.rrule_dtstart = reminder.execution_time
+    reminder.repeat_after_completion = turned_on
     try:
+        if not turned_on and scheduler_service is not None:
+            # Back to the calendar: an occurrence left overdue has no job, and
+            # a calendar series does not wait for an answer.
+            _reschedule_current_execution(reminder, user, scheduler_service)
         await reminder_dao.session.commit()
     except Exception as e:
         logger.error("Failed to commit repeat mode toggle for reminder %s: %s", reminder.id, e, exc_info=True)
@@ -568,7 +588,7 @@ async def callback_pre_set(
         await reminder_dao.session.rollback()
         return await callback.answer(l10n.get("schedule_error", "❌ Failed to schedule. Please try again."), show_alert=True)
 
-    _sync_pre_reminder(scheduler_service, reminder, reminder.execution_time)
+    sync_pre_reminder(scheduler_service, reminder)
     current_label = _format_remind_before_label(reminder.remind_before_minutes, l10n)
     title = l10n.get("pre_reminder_menu_title", "⏳ Advance notice before the reminder:")
     await callback.message.edit_text(

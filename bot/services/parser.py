@@ -26,6 +26,7 @@ from typing import Optional
 import dateparser.search
 from natasha import DatesExtractor, MorphVocab
 
+from bot.utils.tags import extract_tags_and_priority
 from bot.utils.timezone import resolve_timezone
 
 logger = logging.getLogger(__name__)
@@ -330,6 +331,18 @@ _REMIND_BEFORE_WORD_RE = re.compile(
     r")(?![^\W\d_])",
     re.IGNORECASE,
 )
+_NOTICE_VERB_RE = re.compile(r"(?:напомни|предупреди|remind|avisa)", re.IGNORECASE)
+# "за час ДО поезда", "15 min antes DE comer": cutting the offset out would
+# leave a broken phrase.
+_BEFORE_OBJECT_RE = re.compile(r"(?:до|перед|de|del|da|do|das|dos|que)(?!\w)", re.IGNORECASE)
+_CLOCK_AT_END_RE = re.compile(
+    r"(?:\d{1,2}[:.]\d{2}(?:\s*[ap]\.?m\.?)?"
+    r"|\d{1,2}\s*(?:[ap]\.?m\.?|утра|дня|вечера|ночи|час(?:а|ов)?|h)"
+    r"|(?<!\w)(?:в|во|at|a\s+las?|às|as)\s+\d{1,2})"
+    r"(?:\s+(?:сегодня|завтра|послезавтра|today|tomorrow|hoy|mañana|hoje|amanhã|"
+    r"(?:(?:в|во|on|el|na|no)\s+)?(?:" + _WEEKDAY_ALT + r")))?[\s,;.\-—–]*$",
+    re.IGNORECASE,
+)
 _MONTH_EVERY = r"(?:каждого\s+месяца|каждый\s+месяц|ежемесячно|every\s+month|of\s+every\s+month|monthly|de\s+cada\s+mes|cada\s+mes|todo\s+m[eê]s|de\s+cada\s+m[eê]s|mensalmente)"
 _MONTHDAY = r"(\d{1,2})(?:-?(?:го|е|st|nd|rd|th|º|°))?(?:\s+(?:числа|число))?"
 _MONTHLY_RE = re.compile(
@@ -392,28 +405,47 @@ def _weekday_codes(listing: str) -> list[str]:
     return [c for c in _WEEKDAY_ORDER if c in codes]
 
 
+def _is_advance_notice(text: str, m: re.Match) -> bool:
+    """Whether an offset phrase asks for advance notice, or is just part of
+    the task ("отправить отчет за 2 часа", "2 days before her birthday").
+
+    Asks for it: "напомни/remind me/avisar ..." in the phrase itself, or the
+    phrase closing the message right after the clock time ("созвон завтра в
+    15:00 за 15 мин"). Never when it says before WHAT ("за час до поезда")."""
+    tail = text[m.end():].strip()
+    if _BEFORE_OBJECT_RE.match(tail):
+        return False
+    if _NOTICE_VERB_RE.match(m.group(0)):
+        return True
+    # What may still follow: a repeat rule, "after completion", #tags, !priority.
+    tail = extract_completion_repeat(tail)[0]
+    tail = extract_recurrence(tail)[0]
+    tail = extract_tags_and_priority(_AFTER_COMPLETION_SUFFIX_RE.sub("", tail))[0]
+    if re.search(r"\w", tail):
+        return False
+    return _CLOCK_AT_END_RE.search(text[: m.start()]) is not None
+
+
 def extract_remind_before(text: str) -> tuple[str, Optional[int]]:
     """Extract an advance-notice offset ("за 15 мин", "30m before", "15 min antes")
     and return ``(text_without_phrase, minutes)``."""
-    m = _REMIND_BEFORE_NUM_RE.search(text)
-    if m:
-        groups = [g for g in m.groups() if g is not None]
-        if len(groups) == 2:
-            amount = int(groups[0])
-            unit = groups[1].lower()
-            if unit.startswith(("мин", "min")) or unit == "m":
-                minutes = amount
-            elif unit.startswith(("час", "hour", "hr", "hora")) or unit in ("ч", "h"):
-                minutes = amount * 60
-            else:
-                minutes = amount * 24 * 60
-            if 1 <= minutes <= _MAX_REMIND_BEFORE_MINUTES:
-                return _cut(text, m), minutes
-    m_word = _REMIND_BEFORE_WORD_RE.search(text)
-    if m_word:
-        token = next(g for g in m_word.groups() if g is not None).lower()
+    for m in _REMIND_BEFORE_NUM_RE.finditer(text):
+        amount_raw, unit = (g for g in m.groups() if g is not None)
+        amount, unit = int(amount_raw), unit.lower()
+        if unit.startswith(("мин", "min")) or unit == "m":
+            minutes = amount
+        elif unit.startswith(("час", "hour", "hr", "hora")) or unit in ("ч", "h"):
+            minutes = amount * 60
+        else:
+            minutes = amount * 24 * 60
+        if 1 <= minutes <= _MAX_REMIND_BEFORE_MINUTES and _is_advance_notice(text, m):
+            return _cut(text, m), minutes
+    for m in _REMIND_BEFORE_WORD_RE.finditer(text):
+        if not _is_advance_notice(text, m):
+            continue
+        token = next(g for g in m.groups() if g is not None).lower()
         minutes = 30 if any(k in token for k in ("полчаса", "half", "media", "meia")) else 60
-        return _cut(text, m_word), minutes
+        return _cut(text, m), minutes
     return text, None
 
 

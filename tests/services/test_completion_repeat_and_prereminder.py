@@ -44,6 +44,38 @@ def test_extract_remind_before_phrases(phrase: str, expected_minutes: int | None
 
 
 @pytest.mark.parametrize(
+    ("phrase", "clean"),
+    [
+        ("отправить отчет за 2 часа завтра в 10:00", "отправить отчет за 2 часа"),
+        ("позвонить маме за час до поезда завтра в 18:00", "позвонить маме за час до поезда"),
+        ("завтра в 18:00 позвонить маме за час до поезда", "позвонить маме за час до поезда"),
+        ("Buy a gift 2 days before her birthday tomorrow at 10:00", "Buy a gift 2 days before her birthday"),
+        ("пробежать 5 км за 30 минут завтра в 7:00", "пробежать 5 км за 30 минут"),
+        ("llamar 15 min antes de comer mañana a las 15:00", "llamar 15 min antes de comer"),
+    ],
+)
+async def test_ordinary_words_are_not_taken_for_advance_notice(phrase: str, clean: str) -> None:
+    parsed = await InputParser().parse(phrase, "Europe/Moscow", "ru")
+    assert parsed.clean_text == clean
+    assert parsed.remind_before_minutes is None
+    assert parsed.parsed_datetime is not None
+
+
+@pytest.mark.parametrize(
+    ("phrase", "clean", "minutes"),
+    [
+        ("напомни за 2 дня оплатить аренду 25 декабря", "оплатить аренду", 2880),
+        ("remind me 30 min before the meeting tomorrow at 15:00", "the meeting", 30),
+        ("встреча завтра в 9 утра за полчаса #работа", "встреча #работа", 30),
+        ("встреча в 14:00 завтра за час", "встреча", 60),
+    ],
+)
+async def test_explicit_advance_notice_is_still_understood(phrase: str, clean: str, minutes: int) -> None:
+    parsed = await InputParser().parse(phrase, "Europe/Moscow", "ru")
+    assert (parsed.clean_text, parsed.remind_before_minutes) == (clean, minutes)
+
+
+@pytest.mark.parametrize(
     ("phrase", "expected_rrule"),
     [
         ("сменить фильтр через 30 дней после выполнения", "FREQ=DAILY;INTERVAL=30"),

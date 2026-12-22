@@ -18,7 +18,8 @@ from bot.database.dao.reminder import ReminderDAO
 from bot.database.dao.user import UserDAO
 from bot.database.engine import Base
 from bot.database.models import Reminder, User
-from bot.handlers.commands import on_my_chat_member
+from bot.handlers.commands import cmd_start, on_my_chat_member
+from bot.lexicon import get_l10n
 from bot.services.scheduler import FORBIDDEN_STRIKES_LIMIT, SchedulerService
 
 
@@ -73,3 +74,32 @@ async def test_unblock_without_injected_services_still_clears_flag() -> None:
     user_dao = SimpleNamespace(update_settings=AsyncMock())
     await on_my_chat_member(_unblock_event(1), user_dao, user)
     assert user.bot_blocked_at is None
+
+
+@pytest.mark.parametrize("blocked_flag", [True, False], ids=["unblock update lost", "stuck without a flag"])
+async def test_start_revives_reminders_when_the_unblock_update_never_came(maker, blocked_flag) -> None:
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    async with maker() as s:
+        s.add(User(id=1, username="u", timezone="UTC", language="en", bot_blocked_at=now if blocked_flag else None))
+        await s.flush()
+        dead = await ReminderDAO(s).create_reminder(
+            1, "daily pill", now + timedelta(hours=3), is_recurring=True, rrule_string="FREQ=DAILY"
+        )
+        dead.forbidden_strikes = FORBIDDEN_STRIKES_LIMIT
+        await s.commit()
+        dead_id = dead.id
+
+    scheduler = AsyncIOScheduler()
+    service = SchedulerService(scheduler, bot=SimpleNamespace(), session_pool=maker)
+    message = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(first_name="A"))
+    async with maker() as s:
+        user = await s.get(User, 1)
+        await cmd_start(
+            message, SimpleNamespace(clear=AsyncMock()), user, get_l10n("en"), UserDAO(s), ReminderDAO(s), service
+        )
+
+    async with maker() as s:
+        assert (await s.get(Reminder, dead_id)).forbidden_strikes == 0
+        assert (await s.get(User, 1)).bot_blocked_at is None
+    assert scheduler.get_job(str(dead_id)) is not None
+    message.answer.assert_awaited_once()

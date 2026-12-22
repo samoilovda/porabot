@@ -114,6 +114,17 @@ def test_export_includes_tags_and_priority() -> None:
     assert exported["priority"] == 2
 
 
+def test_export_includes_note_snooze_and_pause() -> None:
+    moment = datetime(2026, 5, 2, 9, 0, 0)
+    reminder = _reminder(last_completion_note="with honey", snoozed_until=moment, paused_until=moment)
+
+    exported = build_data_export(_user(), [reminder], [])["reminders"][0]
+
+    assert exported["completion_note"] == "with honey"
+    assert exported["snoozed_until"] == moment.isoformat()
+    assert exported["paused_until"] == moment.isoformat()
+
+
 async def test_export_data_sends_a_document() -> None:
     user = _user()
     reminder_dao = SimpleNamespace(get_all=AsyncMock(return_value=[_reminder()]))

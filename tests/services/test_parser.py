@@ -565,3 +565,19 @@ def test_portuguese_time_phrases(text, expected_clean, minutes, hour) -> None:
         assert minutes - 2 <= delta <= minutes + 2
     if hour is not None:
         assert result.parsed_datetime.hour == hour
+
+
+@pytest.mark.parametrize(
+    ("phrase", "clean", "hour"),
+    [
+        ("отправить отчет за 2 часа завтра в 10:00", "отправить отчет за 2 часа", 10),
+        ("пробежать 5 км за 30 минут завтра в 7:00", "пробежать 5 км за 30 минут", 7),
+        ("завтра в 18:00 сделать уборку за полчаса", "сделать уборку за полчаса", 18),
+        ("оплатить аренду за 2 дня завтра в 12:00", "оплатить аренду за 2 дня", 12),
+    ],
+)
+async def test_duration_stays_in_the_task_text(phrase: str, clean: str, hour: int) -> None:
+    parsed = await InputParser().parse(phrase, "Europe/Moscow", "ru")
+    assert parsed.clean_text == clean
+    assert parsed.parsed_datetime is not None
+    assert parsed.parsed_datetime.hour == hour

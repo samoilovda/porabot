@@ -25,20 +25,54 @@ router = Router(name="commands")
 logger = logging.getLogger(__name__)
 
 
+async def _revive_after_block(user: User, user_dao, reminder_dao, scheduler_service) -> None:
+    """Bring back reminders that stopped while *user* had the bot blocked.
+
+    B-07: reminders that hit FORBIDDEN_STRIKES_LIMIT are excluded from
+    reconcile until their strikes are cleared, and nobody else clears them.
+    Called on the unblock update and also on /start: Telegram can fail to
+    deliver that update (bot down for over a day), and rows stuck from
+    before B-07 have no bot_blocked_at left to trigger it.
+    """
+    if user_dao is None:
+        return
+    was_blocked = getattr(user, "bot_blocked_at", None) is not None
+    if was_blocked:
+        await user_dao.update_settings(user.id, bot_blocked_at=None)
+        user.bot_blocked_at = None
+    if reminder_dao is None:
+        return
+    revived = await reminder_dao.reset_forbidden_strikes(user.id)
+    # Even a no-match UPDATE holds SQLite's write lock until the commit, and
+    # the caller is about to wait on the network.
+    await user_dao.session.commit()
+    if not (was_blocked or revived):
+        return
+    if scheduler_service is not None:
+        await scheduler_service.reconcile_jobs_with_db(user_id=user.id)
+    logger.info("Revived %s reminder(s) for user %s after unblock.", revived, user.id)
+
+
 @router.message(CommandStart(deep_link=True, magic=F.args == "morning"), HealthOwnerFilter())
 async def cmd_start_morning(
-    message: Message, state: FSMContext, user: User, health_dao: HealthDAO, l10n: dict[str, Any]
+    message: Message, state: FSMContext, user: User, health_dao: HealthDAO, l10n: dict[str, Any],
+    user_dao: UserDAO | None = None, reminder_dao=None, scheduler_service=None,
 ) -> None:
     """The owner's morning timer links here when it ends. Anyone else gets the
     ordinary /start below, since HealthOwnerFilter lets the update fall through."""
     if user.language is None:
-        return await cmd_start(message, state, user, l10n)
+        return await cmd_start(message, state, user, l10n, user_dao, reminder_dao, scheduler_service)
+    await _revive_after_block(user, user_dao, reminder_dao, scheduler_service)
     await morning_from_link(message, state, user, health_dao, l10n)
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, state: FSMContext, user: User, l10n: dict[str, Any]) -> None:
+async def cmd_start(
+    message: Message, state: FSMContext, user: User, l10n: dict[str, Any],
+    user_dao: UserDAO | None = None, reminder_dao=None, scheduler_service=None,
+) -> None:
     await state.clear()
+    await _revive_after_block(user, user_dao, reminder_dao, scheduler_service)
     if user.language is None:
         await message.answer(l10n["choose_language"], reply_markup=get_language_selection_keyboard(l10n))
         return
@@ -172,18 +206,8 @@ async def on_my_chat_member(
         user.bot_blocked_at = now_utc_naive
         logger.info("User %s blocked the bot.", user.id)
     elif not blocked and user.bot_blocked_at is not None:
-        await user_dao.update_settings(user.id, bot_blocked_at=None)
-        user.bot_blocked_at = None
         logger.info("User %s unblocked the bot.", user.id)
-        # B-07: reminders that hit FORBIDDEN_STRIKES_LIMIT while blocked are
-        # excluded from reconcile until their strikes are cleared — revive
-        # them and recreate their jobs right away instead of never.
-        if reminder_dao is not None:
-            revived = await reminder_dao.reset_forbidden_strikes(user.id)
-            await user_dao.session.commit()
-            if scheduler_service is not None:
-                await scheduler_service.reconcile_jobs_with_db(user_id=user.id)
-            logger.info("Revived %s reminder(s) for user %s after unblock.", revived, user.id)
+        await _revive_after_block(user, user_dao, reminder_dao, scheduler_service)
 
 
 @router.message(F.pinned_message)

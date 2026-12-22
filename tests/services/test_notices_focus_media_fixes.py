@@ -28,6 +28,7 @@ from bot.handlers import (
     reminders_wizard,
 )
 from bot.lexicon import get_l10n
+from bot.services.parser import InputParser
 from bot.services.scheduler import NAGGING_INTERVAL_MINUTES, SchedulerService
 
 L10N = get_l10n("en")
@@ -304,7 +305,8 @@ async def _deliver(env, state, message) -> None:
     await handler(message, state, env.user, L10N, env.dao, env.svc)
 
 
-async def test_album_makes_one_reminder_and_says_so_once(env) -> None:
+async def test_album_makes_one_reminder_and_says_so_once(env, monkeypatch) -> None:
+    monkeypatch.setattr(reminders_wizard, "parser", InputParser())
     reminders_wizard._albums.clear()
     state = _state()
     items = [_album_item(1, "Pay tomorrow at 15:00"), _album_item(2), _album_item(3)]
@@ -315,7 +317,8 @@ async def test_album_makes_one_reminder_and_says_so_once(env) -> None:
     items[2].answer.assert_not_awaited()
 
 
-async def test_album_with_the_phrase_on_a_later_item(env) -> None:
+async def test_album_with_the_phrase_on_a_later_item(env, monkeypatch) -> None:
+    monkeypatch.setattr(reminders_wizard, "parser", InputParser())
     reminders_wizard._albums.clear()
     state = _state()
     await _deliver(env, state, _album_item(1))

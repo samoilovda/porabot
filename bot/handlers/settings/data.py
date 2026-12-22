@@ -97,6 +97,9 @@ def build_data_export(user: User, reminders, habit_events, health_entries=(), he
                 "fluid_streak_current": getattr(r, "fluid_streak_current", 0),
                 "fluid_streak_best": getattr(r, "fluid_streak_best", 0),
                 "completed_at": _dt_iso(r.completed_at),
+                "completion_note": getattr(r, "last_completion_note", None),
+                "snoozed_until": _dt_iso(getattr(r, "snoozed_until", None)),
+                "paused_until": _dt_iso(getattr(r, "paused_until", None)),
                 "created_at": _dt_iso(r.created_at),
             }
             for r in reminders

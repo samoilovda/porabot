@@ -19,7 +19,7 @@ import asyncio
 import logging
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Optional
 
@@ -316,6 +316,16 @@ _LEFTOVER_RECURRENCE_RE = re.compile(
     r"(?<![^\W\d_])(?:кажд\w+|ежедневн\w*|еженедельн\w*|ежемесячн\w*|every|each|cada|todos|todas|toda|todo)(?![^\W\d_])",
     re.IGNORECASE,
 )
+
+# "за 2 часа" says how long something takes (or how long before an event), never
+# when to remind. The time pipeline used to read "2 часа" out of it as a clock
+# time and leave a dangling "за" in the task text.
+_DURATION_PHRASE_RE = re.compile(
+    r"(?<![^\W\d_])за\s+(?:\d{1,3}\s*(?:мин(?:ут[уы]?)?|час(?:а|ов)?|ч|дн(?:я|ей)|день|недел[юьи]|месяц(?:а|ев)?)"
+    r"|полчаса)(?![^\W\d_])",
+    re.IGNORECASE,
+)
+_DURATION_PLACEHOLDER = "\ue000"
 
 # B-01: DD.MM[.YYYY] / DD/MM[/YYYY]. Not preceded by a clock-time preposition
 # ("в 14.30" is a time), not part of a longer number/version, not followed by
@@ -648,7 +658,7 @@ class InputParser:
             numeric_date, match = numeric
             core_text = _cut(core_text, match)
 
-        core = self._parse_core(core_text, timezone)
+        core = self._parse_around_durations(core_text, timezone)
         parsed_datetime, confidence = core.parsed_datetime, core.confidence
         parse_source, date_only = core.parse_source, core.date_only
 
@@ -690,6 +700,20 @@ class InputParser:
             rrule_string=rrule_string,
             date_only=date_only,
         )
+
+    def _parse_around_durations(self, text: str, timezone: str) -> ParsedInput:
+        """_parse_core with "за 2 часа"-style durations hidden from it and put
+        back into clean_text. If nothing else in the phrase names a time, the
+        phrase is parsed as is."""
+        durations = _DURATION_PHRASE_RE.findall(text)
+        if durations:
+            core = self._parse_core(_DURATION_PHRASE_RE.sub(_DURATION_PLACEHOLDER, text), timezone)
+            if core.parsed_datetime is not None and core.clean_text.count(_DURATION_PLACEHOLDER) == len(durations):
+                clean_text = core.clean_text
+                for duration in durations:
+                    clean_text = clean_text.replace(_DURATION_PLACEHOLDER, duration, 1)
+                return replace(core, clean_text=clean_text)
+        return self._parse_core(text, timezone)
 
     def _parse_core(self, text: str, timezone: str) -> ParsedInput:
         """The NLP time pipeline (Natasha + dateparser + regex fallbacks) on

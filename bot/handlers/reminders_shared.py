@@ -30,12 +30,18 @@ from bot.keyboards.inline import (
     get_time_selection_keyboard,
 )
 from bot.lexicon import ALL_MENU_BUTTON_TEXTS
-from bot.services.scheduler import SchedulerService
+from bot.services.completion_cycle import current_cycle_ts, cycle_was_done, is_completion_based
+from bot.services.scheduler import SchedulerService, drop_focus_timer, sync_pre_reminder
 from bot.states.reminder import ReminderWizard
 from bot.utils.markdown import escape_markdown, escape_markdown_v2
 from bot.utils.tags import extract_tags_and_priority
 from bot.utils.telegram import safe_edit_text
-from bot.utils.time_ext import format_time, next_occurrence_utc, to_utc_aware, to_utc_naive
+from bot.utils.time_ext import (
+    format_time,
+    next_occurrence_utc,
+    to_utc_aware,
+    to_utc_naive,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +62,62 @@ _COMPLETED_HISTORY_DAYS = 7
 # module docstring (bot/utils/pagination.py) for why this is needed at all.
 _COMPLETED_HISTORY_LIMIT = 20
 _PARSE_CONFIDENCE_THRESHOLD = 0.7
+_TELEGRAM_CAPTION_LIMIT = 1024
+
+
+def _extract_media(message: Any, l10n: dict[str, Any]) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Return (file_id, media_type, default_label) for supported attachments,
+    or (None, None, None) for plain text / unsupported message kinds."""
+    photo = getattr(message, "photo", None)
+    if photo:
+        best = photo[-1] if isinstance(photo, (list, tuple)) else photo
+        file_id = getattr(best, "file_id", None)
+        if file_id:
+            return file_id, "photo", l10n.get("media_label_photo", "📷 Photo")
+
+    document = getattr(message, "document", None)
+    if document is not None and getattr(document, "file_id", None):
+        file_name = (getattr(document, "file_name", None) or "").strip()
+        label = f"📄 {file_name}" if file_name else l10n.get("media_label_document", "📄 Document")
+        return document.file_id, "document", label
+
+    video = getattr(message, "video", None)
+    if video is not None and getattr(video, "file_id", None):
+        return video.file_id, "video", l10n.get("media_label_video", "🎬 Video")
+
+    audio = getattr(message, "audio", None)
+    if audio is not None and getattr(audio, "file_id", None):
+        title = (getattr(audio, "title", None) or getattr(audio, "file_name", None) or "").strip()
+        label = f"🎵 {title}" if title else l10n.get("media_label_audio", "🎵 Audio")
+        return audio.file_id, "audio", label
+
+    voice = getattr(message, "voice", None)
+    if voice is not None and getattr(voice, "file_id", None):
+        return voice.file_id, "voice", l10n.get("media_label_voice", "🎤 Voice message")
+
+    return None, None, None
+
+
+async def _edit_message_text_or_caption(
+    message: Any,
+    text: str,
+    *,
+    reply_markup: Any = None,
+    parse_mode: Optional[str] = None,
+) -> None:
+    """Edit a notification message whether it was sent as text or as media+caption."""
+    if getattr(message, "text", None) is not None or not hasattr(message, "edit_caption"):
+        await message.edit_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
+    else:
+        try:
+            await message.edit_caption(caption=text, reply_markup=reply_markup, parse_mode=parse_mode)
+        except TelegramBadRequest:
+            # Telegram counts the caption without the markup, so only it knows
+            # when the text does not fit; cutting marked-up text breaks it.
+            # The buttons still have to change.
+            if len(text) <= _TELEGRAM_CAPTION_LIMIT:
+                raise
+            await message.edit_reply_markup(reply_markup=reply_markup)
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +161,50 @@ def _rrule_end_label(rrule_string: Optional[str], l10n: dict[str, Any]) -> str:
         except ValueError:
             pass
     return l10n.get("repeat_end_none", "unlimited")
+
+
+def _format_remind_before_label(minutes: Optional[int], l10n: dict[str, Any]) -> str:
+    """Human-readable label for a pre-reminder offset in minutes."""
+    val = int(minutes or 0)
+    if val <= 0:
+        return l10n["status_off"]
+    if val == 5:
+        return l10n.get("pre_opt_5m", "5 min")
+    if val == 15:
+        return l10n.get("pre_opt_15m", "15 min")
+    if val == 30:
+        return l10n.get("pre_opt_30m", "30 min")
+    if val == 60:
+        return l10n.get("pre_opt_1h", "1 hour")
+    if val == 1440:
+        return l10n.get("pre_opt_1d", "1 day")
+    if val % 1440 == 0:
+        return l10n.get("pre_custom_days", "{n} d").format(n=val // 1440)
+    if val % 60 == 0:
+        return l10n.get("pre_custom_hours", "{n} h").format(n=val // 60)
+    return l10n.get("pre_custom_minutes", "{n} min").format(n=val)
+
+
+async def answer_stale_cycle(callback: Any, reminder_dao: ReminderDAO, reminder: Reminder,
+                             cycle_due_ts: Optional[int], l10n: dict[str, Any]) -> bool:
+    """A "repeat after completion" task moves when it is answered, so buttons
+    of an earlier notification must not close the occurrence it stands on
+    now. Answers the tap and returns True when *cycle_due_ts* is not current.
+    (Habits record an answer for their own earlier cycle instead.)"""
+    if (
+        cycle_due_ts is None or not is_completion_based(reminder) or is_habit_like(reminder)
+        or cycle_due_ts == current_cycle_ts(reminder)
+    ):
+        return False
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    if await cycle_was_done(reminder_dao, reminder, cycle_due_ts):
+        await callback.answer(l10n["already_done"])
+    else:
+        await callback.answer(l10n["context_expired"], show_alert=True)
+    return True
 
 
 def _rrule_text(reminder, l10n: dict[str, Any]) -> str:
@@ -153,6 +259,8 @@ def _rrule_text(reminder, l10n: dict[str, Any]) -> str:
     end_label = _rrule_end_label(rrule_string, l10n)
     if end_label != l10n.get("repeat_end_none", "unlimited"):
         base = f"{base} · {end_label}"
+    if getattr(reminder, "repeat_after_completion", False):
+        base = f"{base} · {l10n.get('repeat_mode_after_done', 'after completion')}"
     return base
 
 
@@ -195,6 +303,7 @@ async def _apply_repeat_change(
     reminder.snoozed_until = None  # a changed rule replaces the series: drop a postponed occurrence
     if not is_recurring:
         reminder.rrule_dtstart = None
+        reminder.repeat_after_completion = False
     elif getattr(reminder, "rrule_dtstart", None) is None or old_base != new_base:
         reminder.rrule_dtstart = reminder.execution_time
     await reminder_dao.session.flush()
@@ -239,7 +348,12 @@ async def _render_repeat_builder(message: Message, reminder, l10n: dict[str, Any
     await safe_edit_text(
         message,
         f"{title}\n`{current}`",
-        reply_markup=get_repeat_builder_keyboard(reminder.id, l10n, end_label),
+        reply_markup=get_repeat_builder_keyboard(
+            reminder.id,
+            l10n,
+            end_label,
+            repeat_after_completion=bool(getattr(reminder, "repeat_after_completion", False)),
+        ),
     )
 
 
@@ -255,6 +369,15 @@ def _reschedule_current_execution(reminder, user: User, scheduler_service: Sched
     run_at = to_utc_aware(reminder.execution_time)
     if run_at > now:
         scheduler_service.schedule_reminder(reminder.id, run_at, is_nagging=reminder.is_nagging)
+        sync_pre_reminder(scheduler_service, reminder)
+        return
+
+    if is_completion_based(reminder):
+        # Waiting for the user's answer on this very occurrence — it must not
+        # jump ahead. A pending job (delivery held back by quiet hours, a
+        # retry) stays; otherwise only the repeated signal may need a start.
+        if hasattr(scheduler_service, "resume_nagging_if_stalled"):
+            scheduler_service.resume_nagging_if_stalled(reminder)
         return
 
     if reminder.is_recurring and reminder.rrule_string:
@@ -269,9 +392,11 @@ def _reschedule_current_execution(reminder, user: User, scheduler_service: Sched
             next_run_utc_naive = None
         if next_run_utc_naive:
             reminder.execution_time = next_run_utc_naive
+            reminder.pre_reminded_for_time = None
             scheduler_service.schedule_reminder(
                 reminder.id, to_utc_aware(next_run_utc_naive), is_nagging=reminder.is_nagging
             )
+            sync_pre_reminder(scheduler_service, reminder)
             return
 
     scheduler_service.remove_reminder_job(reminder.id)
@@ -371,6 +496,7 @@ async def _soft_delete_reminder(
         return False
     scheduler_service.remove_reminder_job(reminder.id)  # also removes the snz_ job
     scheduler_service.remove_nagging_job(reminder.id)
+    drop_focus_timer(scheduler_service, reminder)
     return True
 
 
@@ -514,6 +640,9 @@ async def _handle_parsed_result(
     result,
     reminder_dao: ReminderDAO,
     scheduler_service: SchedulerService,
+    *,
+    media_file_id: Optional[str] = None,
+    media_type: Optional[str] = None,
 ) -> None:
     # 4.3: pull #tags and !priority out of the phrase before anything else
     # touches clean_text — everything downstream (confirmation prompt,
@@ -533,6 +662,10 @@ async def _handle_parsed_result(
         # Always overwritten (even to None) so a stale value from an
         # earlier, unrelated flow in the same FSM session can't leak in.
         recurrence_rrule=getattr(result, "rrule_string", None),
+        repeat_after_completion=bool(getattr(result, "repeat_after_completion", False)),
+        remind_before_minutes=getattr(result, "remind_before_minutes", None),
+        media_file_id=media_file_id,
+        media_type=media_type,
     )
 
     if result.parsed_datetime:
@@ -649,6 +782,8 @@ async def _save_and_show_edit(
     # an existing reminder's repeat rule is the repeat builder's job
     # (reminders_repeat.py), not a side effect of an unrelated text edit.
     recurrence_rrule = data.get("recurrence_rrule") if not edit_reminder_id else None
+    repeat_after_completion = bool(data.get("repeat_after_completion", False)) if not edit_reminder_id else False
+    remind_before_minutes = data.get("remind_before_minutes") if not edit_reminder_id else None
 
     now_utc_naive = datetime.now(timezone.utc).replace(tzinfo=None)
     if execution_time <= now_utc_naive + timedelta(minutes=1):
@@ -713,6 +848,7 @@ async def _save_and_show_edit(
             # just a habit-like one. See Reminder.rrule_dtstart's docstring.
             if not (is_snooze_mode and new_reminder.is_recurring):
                 new_reminder.execution_time = execution_time
+                new_reminder.pre_reminded_for_time = None
                 # A deliberate time edit (not a snooze) on a recurring
                 # reminder moves the whole series, so the anchor moves with
                 # it. Leaving rrule_dtstart alone made next_occurrence_utc
@@ -757,16 +893,24 @@ async def _save_and_show_edit(
             if snapped_time:
                 execution_time = snapped_time
         try:
-            new_reminder = await reminder_dao.create_reminder(
-                user_id=user.id,
-                text=text,
-                execution_time=execution_time,
-                is_recurring=bool(recurrence_rrule),
-                rrule_string=recurrence_rrule,
-                is_nagging=False,
-                tags=tags_csv,
-                priority=priority,
-            )
+            create_kwargs: dict[str, Any] = {
+                "user_id": user.id,
+                "text": text,
+                "execution_time": execution_time,
+                "is_recurring": bool(recurrence_rrule),
+                "rrule_string": recurrence_rrule,
+                "is_nagging": False,
+                "tags": tags_csv,
+                "priority": priority,
+            }
+            if data.get("media_file_id") and data.get("media_type"):
+                create_kwargs["media_file_id"] = data["media_file_id"]
+                create_kwargs["media_type"] = data["media_type"]
+            if repeat_after_completion and recurrence_rrule:
+                create_kwargs["repeat_after_completion"] = True
+            if remind_before_minutes and int(remind_before_minutes) > 0:
+                create_kwargs["remind_before_minutes"] = int(remind_before_minutes)
+            new_reminder = await reminder_dao.create_reminder(**create_kwargs)
         except ValueError as ve:
             logger.warning("Validation error for user %s: %s", user.id, ve)
             await source_message.answer(user_message(ve, l10n))
@@ -791,6 +935,7 @@ async def _save_and_show_edit(
                 to_utc_aware(execution_time),
                 is_nagging=new_reminder.is_nagging,
             )
+            sync_pre_reminder(scheduler_service, new_reminder)
     except Exception as e:
         logger.error("Failed to schedule reminder %s: %s", new_reminder.id, e, exc_info=True)
         # Critical: rollback DAO changes when scheduling failed, otherwise reminder
@@ -829,6 +974,7 @@ async def _save_and_show_edit(
                     scheduler_service.schedule_reminder(
                         new_reminder.id, to_utc_aware(new_reminder.execution_time), is_nagging=new_reminder.is_nagging,
                     )
+                    sync_pre_reminder(scheduler_service, new_reminder)
             except Exception as restore_e:
                 logger.error(
                     "Failed to restore prior job for reminder %s after commit failure: %s",
@@ -859,6 +1005,13 @@ async def _save_and_show_edit(
         text=escape_markdown_v2(new_reminder.reminder_text),
         time=escape_markdown_v2(date_str),
     )
+    if getattr(new_reminder, "media_file_id", None):
+        safe_preview = f"{safe_preview}\n{escape_markdown_v2(l10n.get('media_attached_note', '📎 Attachment saved'))}"
+    if getattr(new_reminder, "remind_before_minutes", None):
+        pre_lbl = _format_remind_before_label(new_reminder.remind_before_minutes, l10n)
+        safe_preview = f"{safe_preview}\n{escape_markdown_v2(l10n.get('pre_reminder_preview', '⏳ Advance notice: {value}').format(value=pre_lbl))}"
+    if getattr(new_reminder, "repeat_after_completion", False):
+        safe_preview = f"{safe_preview}\n{escape_markdown_v2(l10n.get('repeat_after_done_preview', '🔄 Repeats after completion: {rule}').format(rule=_rrule_text(new_reminder, l10n)))}"
     # Step 4 (2026-09-26 audit remediation): a compact "✅ saved" card with
     # only Edit/Delete/Close, not get_edit_keyboard's full options menu —
     # and, since there's no wizard in progress once a task is saved, no

@@ -21,6 +21,7 @@ from aiogram.types import CallbackQuery, Message
 from bot.database.dao.reminder import ReminderDAO
 from bot.database.models import User
 from bot.handlers.reminders_shared import (
+    _edit_message_text_or_caption,
     active_habit_cycle_ts,
     is_historical_habit_cycle,
     series_next_line,
@@ -28,7 +29,7 @@ from bot.handlers.reminders_shared import (
     start_draft,
 )
 from bot.keyboards.inline import get_snooze_keyboard, get_time_selection_keyboard
-from bot.services.scheduler import SchedulerService
+from bot.services.scheduler import SchedulerService, sync_pre_reminder
 from bot.states.reminder import ReminderWizard
 from bot.utils.markdown import escape_markdown, escape_markdown_v2
 from bot.utils.time_ext import format_time, local_time_today_or_tomorrow, to_utc_aware, to_utc_naive
@@ -136,10 +137,15 @@ async def callback_snooze_act(
             is_snooze_mode=True,
             snooze_cycle_due_ts=cycle_due_ts,
         )
-        await callback.message.edit_text(
-            l10n["ask_time"].format(text=escape_markdown(reminder.reminder_text)),
-            reply_markup=get_time_selection_keyboard(user.timezone, l10n, user.show_utc_offset, draft_id=draft_id),
-        )
+        prompt = l10n["ask_time"].format(text=escape_markdown(reminder.reminder_text))
+        keyboard = get_time_selection_keyboard(user.timezone, l10n, user.show_utc_offset, draft_id=draft_id)
+        if getattr(callback.message, "text", None) is None and getattr(callback.message, "caption", None) is not None:
+            # A reminder with an attachment has no text to replace, and the
+            # attachment should stay: ask in a message of its own.
+            await _clear_markup_safe(callback.message)
+            await callback.message.answer(prompt, reply_markup=keyboard)
+        else:
+            await callback.message.edit_text(prompt, reply_markup=keyboard)
         await callback.answer()
         return
 
@@ -205,6 +211,7 @@ async def callback_snooze_act(
                 to_utc_aware(new_time_utc_naive),
                 is_nagging=reminder.is_nagging,
             )
+            sync_pre_reminder(scheduler_service, reminder)
     except Exception:
         await reminder_dao.session.rollback()
         await callback.answer(l10n.get("schedule_error", "❌ Failed to schedule. Please try again."), show_alert=True)
@@ -231,6 +238,7 @@ async def callback_snooze_act(
                 scheduler_service.schedule_reminder(
                     reminder.id, to_utc_aware(reminder.execution_time), is_nagging=reminder.is_nagging
                 )
+                sync_pre_reminder(scheduler_service, reminder)
         except Exception as restore_e:
             logger.error(
                 "Failed to restore prior job for reminder %s after commit failure: %s",
@@ -251,15 +259,12 @@ async def callback_snooze_act(
             snoozed_line = f"{snoozed_line}\n{series_line}"
         # callback.message.text is None for a media message — fall back to
         # the caption, then an empty string, instead of escape_markdown_v2
-        # crashing on None. (Reminder.media_file_id/media_type are dead
-        # schema — see A-28 — so this bot itself never actually sends one
-        # today; this fallback is just defensive against any future
-        # message shape, or a message this same done-keyboard gets
-        # attached to from outside this reminder-send path.)
-        original_text = callback.message.text or callback.message.caption or ""
+        # crashing on None.
+        original_text = callback.message.text or getattr(callback.message, "caption", None) or ""
         snooze_text = f"{escape_markdown_v2(original_text)}\n\n{snoozed_line}"
         try:
-            await callback.message.edit_text(
+            await _edit_message_text_or_caption(
+                callback.message,
                 snooze_text,
                 reply_markup=None,
                 parse_mode="MarkdownV2",

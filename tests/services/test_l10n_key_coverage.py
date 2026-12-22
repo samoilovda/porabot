@@ -5,8 +5,22 @@ from bot.lexicon.es import ES
 from bot.lexicon.pt import PT
 from bot.lexicon.ru import RU
 
-# Unit symbols (kg, min, h, s) are spelled the same in these languages.
-_HEALTH_UNIT_KEYS = {"health_unit_h", "health_unit_min", "health_unit_sec", "health_unit_kg", "health_minutes_back"}
+# Unit symbols (kg, min, h, s) and identical media loanwords are spelled the same in these languages.
+_HEALTH_UNIT_KEYS = {
+    "health_unit_h",
+    "health_unit_min",
+    "health_unit_sec",
+    "health_unit_kg",
+    "health_minutes_back",
+    "pre_opt_5m",
+    "pre_opt_15m",
+    "pre_opt_30m",
+    "pre_custom_minutes",
+    "pre_custom_hours",
+    "pre_custom_days",
+    "btn_focus_more_25m",
+    "btn_focus_more_15m",
+}
 
 
 def test_ru_and_es_cover_all_en_keys() -> None:
@@ -67,6 +81,8 @@ def test_spanish_is_not_accidentally_falling_back_to_english() -> None:
         "tasks_page_indicator",
         # A-19: a star amount + a date, no actual words to translate.
         "paysupport_item",
+        # Spanish spells "Audio" the same as English.
+        "media_label_audio",
     } | _HEALTH_UNIT_KEYS
     equal_keys = {k for k, v in EN.items() if ES.get(k) == v}
     assert equal_keys <= allowed_equal

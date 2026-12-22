@@ -29,11 +29,16 @@ from bot.handlers.reminders import (
     _soft_delete_reminder,
     active_auto_delete_tasks,
 )
-from bot.handlers.reminders_shared import is_historical_habit_cycle, pending_snooze_matches
+from bot.handlers.reminders_shared import (
+    _edit_message_text_or_caption,
+    is_historical_habit_cycle,
+    pending_snooze_matches,
+)
 from bot.keyboards.inline import get_undo_delete_keyboard
+from bot.services.completion_cycle import apply_cycle_jobs, close_cycle, is_completion_based
 from bot.services.habit_pause import apply_pause, is_paused, valid_pause_date
 from bot.services.parser import InputParser
-from bot.services.scheduler import SchedulerService
+from bot.services.scheduler import SchedulerService, drop_focus_timer
 from bot.utils.markdown import escape_markdown
 from bot.utils.pagination import preview_line
 from bot.utils.telegram import safe_edit_text
@@ -884,15 +889,21 @@ async def cb_not_today(
             reminder.id, due_at=cycle_due_at_utc_naive,
             preserve_snooze=getattr(reminder, "snoozed_until", None) is not None and not close_snooze,
         )
-    if close_snooze:
+    if is_completion_based(reminder) and not historical:
+        await close_cycle(reminder_dao, reminder, user.timezone, done=False)
+        await reminder_dao.session.commit()
+        apply_cycle_jobs(scheduler_service, reminder)
+    elif close_snooze:
         await reminder_dao.session.commit()
         scheduler_service.remove_snooze_job(reminder.id, cycle_due_ts=cycle_due_ts)
     if not historical:
+        drop_focus_timer(scheduler_service, reminder)
         scheduler_service.remove_nagging_job(reminder.id)
 
     try:
-        saved_text = f"{escape_markdown(callback.message.text)}\n\n{l10n['habit_not_today_saved']}"
-        await callback.message.edit_text(saved_text, reply_markup=None, parse_mode="Markdown")
+        orig_text = callback.message.text or getattr(callback.message, "caption", None) or ""
+        saved_text = f"{escape_markdown(orig_text)}\n\n{l10n['habit_not_today_saved']}"
+        await _edit_message_text_or_caption(callback.message, saved_text, reply_markup=None, parse_mode="Markdown")
     except TelegramBadRequest:
         pass  # Concurrent tap — safe to ignore
 

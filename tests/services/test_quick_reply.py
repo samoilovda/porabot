@@ -278,7 +278,8 @@ def _scheduler():
     from bot.services.scheduler import SchedulerService
 
     service = SchedulerService.__new__(SchedulerService)
-    for name in ("remove_reminder_job", "remove_nagging_job", "remove_snooze_job", "schedule_reminder", "schedule_snooze"):
+    for name in ("remove_reminder_job", "remove_nagging_job", "remove_snooze_job", "schedule_reminder", "schedule_snooze",
+                 "remove_pre_reminder_job", "cancel_focus_timer"):
         setattr(service, name, MagicMock())
     service.get_snooze_job = MagicMock(return_value=None)
     return service

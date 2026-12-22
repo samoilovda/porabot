@@ -209,6 +209,7 @@ def get_edit_keyboard(
     is_nagging: bool = False,
     nagging_max_repeats: int = 3,
     rrule_text: str = "Нет",
+    remind_before_label: Optional[str] = None,
 ) -> InlineKeyboardMarkup:
     """
     Keyboard for editing an existing task.
@@ -262,6 +263,15 @@ def get_edit_keyboard(
         )
     )
 
+    # Advance pre-reminder offset.
+    pre_status = remind_before_label or l10n["status_off"]
+    builder.row(
+        InlineKeyboardButton(
+            text=l10n.get("btn_pre_reminder_prefix", "⏳ Remind before: {value}").format(value=pre_status),
+            callback_data=f"edit_pre_menu_{reminder_id}",
+        )
+    )
+
     # Change the scheduled time in place, without recreating the reminder.
     builder.row(
         InlineKeyboardButton(
@@ -270,12 +280,16 @@ def get_edit_keyboard(
         )
     )
 
-    # Snooze — swaps this keyboard for the compact snooze-picker layout.
+    # Snooze & Focus session.
     builder.row(
         InlineKeyboardButton(
             text=l10n.get("btn_snooze", "⏰ Snooze"),
             callback_data=f"snooze_show_{reminder_id}",
-        )
+        ),
+        InlineKeyboardButton(
+            text=l10n.get("btn_focus_25m", "🎯 Focus 25m"),
+            callback_data=f"focus_start_{reminder_id}_25",
+        ),
     )
 
     # Delete button
@@ -326,6 +340,8 @@ def get_repeat_builder_keyboard(
     reminder_id: int,
     l10n: dict[str, Any],
     end_label: str,
+    *,
+    repeat_after_completion: bool = False,
 ) -> InlineKeyboardMarkup:
     """Main menu of the repeat (RRULE) builder — replaces the old 4-option
     cycling button with real construction options over the existing
@@ -352,6 +368,17 @@ def get_repeat_builder_keyboard(
         InlineKeyboardButton(text=l10n.get("btn_repeat_monthly", "📅 Monthly on day"), callback_data=f"rrb_monthly_{reminder_id}"),
         InlineKeyboardButton(text=l10n.get("btn_repeat_last_weekday", "🏁 Last workday"), callback_data=f"rrb_lastwd_{reminder_id}"),
     )
+    mode_label = (
+        l10n.get("repeat_mode_after_done", "after completion")
+        if repeat_after_completion
+        else l10n.get("repeat_mode_schedule", "on schedule")
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text=l10n.get("btn_repeat_mode", "🔄 Mode: {mode}").format(mode=mode_label),
+            callback_data=f"rrb_mode_{reminder_id}",
+        )
+    )
     builder.row(
         InlineKeyboardButton(
             text=l10n.get("btn_repeat_end", "⏳ End: {end}").format(end=end_label),
@@ -359,6 +386,104 @@ def get_repeat_builder_keyboard(
         )
     )
     builder.row(InlineKeyboardButton(text=l10n.get("btn_repeat_back", "🔙 Back"), callback_data=f"rrb_back_{reminder_id}"))
+    return builder.as_markup()
+
+
+def get_pre_reminder_keyboard(
+    reminder_id: int,
+    l10n: dict[str, Any],
+    current_minutes: Optional[int] = None,
+) -> InlineKeyboardMarkup:
+    """Picker for advance pre-reminder offset (minutes before execution_time)."""
+    builder = InlineKeyboardBuilder()
+    active = int(current_minutes or 0)
+    presets = [
+        (0, l10n["status_off"]),
+        (5, l10n.get("pre_opt_5m", "5 min")),
+        (15, l10n.get("pre_opt_15m", "15 min")),
+        (30, l10n.get("pre_opt_30m", "30 min")),
+        (60, l10n.get("pre_opt_1h", "1 hour")),
+        (1440, l10n.get("pre_opt_1d", "1 day")),
+    ]
+    row: list[InlineKeyboardButton] = []
+    for minutes, label in presets:
+        prefix = "✅ " if active == minutes else ""
+        row.append(
+            InlineKeyboardButton(
+                text=f"{prefix}{label}",
+                callback_data=f"pre_set_{reminder_id}_{minutes}",
+            )
+        )
+        if len(row) == 3:
+            builder.row(*row)
+            row = []
+    if row:
+        builder.row(*row)
+    builder.row(
+        InlineKeyboardButton(text=l10n.get("btn_repeat_back", "🔙 Back"), callback_data=f"rrb_back_{reminder_id}")
+    )
+    return builder.as_markup()
+
+
+def _done_callback(reminder_id: int, cycle_due_ts: Optional[int]) -> str:
+    """Done names the occurrence it is about: on an advance notice that is one
+    still ahead, which a bare id cannot tell from the one that fired last."""
+    return f"done_task_{reminder_id}" if cycle_due_ts is None else f"done_task_{reminder_id}_{int(cycle_due_ts)}"
+
+
+def get_pre_reminder_notice_keyboard(
+    reminder_id: int, l10n: dict[str, Any], *, cycle_due_ts: Optional[int] = None
+) -> InlineKeyboardMarkup:
+    """Compact keyboard on an advance pre-reminder ping."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text=l10n["btn_done"], callback_data=_done_callback(reminder_id, cycle_due_ts)),
+        InlineKeyboardButton(
+            text=l10n.get("btn_focus_25m", "🎯 Focus 25m"),
+            callback_data=f"focus_start_{reminder_id}_25",
+        ),
+    )
+    builder.row(InlineKeyboardButton(text=l10n["btn_close"], callback_data="done_close"))
+    return builder.as_markup()
+
+
+def get_focus_running_keyboard(
+    reminder_id: int, l10n: dict[str, Any], *, cycle_due_ts: Optional[int] = None
+) -> InlineKeyboardMarkup:
+    """Keyboard shown while a focus timer is running."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text=l10n["btn_done"], callback_data=_done_callback(reminder_id, cycle_due_ts)),
+        InlineKeyboardButton(
+            text=l10n.get("btn_focus_stop", "⏹ Stop timer"),
+            callback_data=f"focus_cancel_{reminder_id}",
+        ),
+    )
+    return builder.as_markup()
+
+
+def get_focus_finished_keyboard(
+    reminder_id: int, l10n: dict[str, Any], *, cycle_due_ts: Optional[int] = None
+) -> InlineKeyboardMarkup:
+    """Keyboard shown when a focus session finishes."""
+    builder = InlineKeyboardBuilder()
+    builder.row(InlineKeyboardButton(text=l10n["btn_done"], callback_data=_done_callback(reminder_id, cycle_due_ts)))
+    builder.row(
+        InlineKeyboardButton(
+            text=l10n.get("btn_focus_more_25m", "🎯 +25 min"),
+            callback_data=f"focus_start_{reminder_id}_25",
+        ),
+        InlineKeyboardButton(
+            text=l10n.get("btn_focus_more_15m", "☕ +15 min"),
+            callback_data=f"focus_start_{reminder_id}_15",
+        ),
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text=l10n.get("btn_snooze", "⏰ Snooze"),
+            callback_data=f"snooze_show_{reminder_id}",
+        )
+    )
     return builder.as_markup()
 
 
@@ -426,6 +551,7 @@ def get_task_done_keyboard(
     show_not_done: bool = False,
     is_recurring: bool = False,
     snooze_origin: bool = False,
+    show_focus: bool = False,
 ) -> InlineKeyboardMarkup:
     """
     Keyboard for marking a task as done or snoozing.
@@ -486,6 +612,8 @@ def get_task_done_keyboard(
         )
     elif show_not_done:
         not_done_callback = f"not_relevant_{reminder_id}" if is_recurring else f"del_task_{reminder_id}"
+        if is_recurring and cycle_due_ts is not None:
+            not_done_callback = f"{not_done_callback}_{int(cycle_due_ts)}"
         builder.row(
             InlineKeyboardButton(
                 text=l10n["btn_not_done"],
@@ -517,6 +645,14 @@ def get_task_done_keyboard(
         InlineKeyboardButton(text=l10n["snooze_1d"], callback_data=f"{snooze}_1d{cycle}"),
         InlineKeyboardButton(text=l10n["snooze_custom"], callback_data=f"{snooze}_custom{cycle}"),
     )
+
+    if show_focus:
+        builder.row(
+            InlineKeyboardButton(
+                text=l10n.get("btn_focus_25m", "🎯 Focus 25m"),
+                callback_data=f"focus_start_{reminder_id}_25",
+            )
+        )
 
     return builder.as_markup()
 

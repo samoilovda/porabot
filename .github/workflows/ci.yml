@@ -1,0 +1,59 @@
+name: CI
+
+# The server deploys a commit on main only after `test` passed on it
+# (deploy/autodeploy.sh looks the job up by this name).
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # A-01: scripts/scan_secrets.py's history scan needs full history, not the default shallow clone.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          pip install "setuptools<81" wheel
+          pip install -r requirements.lock
+          pip install pytest pytest-asyncio ruff
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install frontend test dependencies
+        run: npm ci
+      - name: Frontend DOM and Chromium tests
+        # Ubuntu hosted runners include Chrome; tests also honor CHROMIUM_PATH.
+        run: npm test
+      - name: Lint (ruff check)
+        run: ruff check .
+      - name: Run tests
+        env:
+          BOT_TOKEN: "test-token"
+        run: python -m pytest -q
+      # A-01: catches a secret landing in the tree at HEAD (the shape of
+      # leak that put a live BOT_TOKEN in README.md for ~4 months, see
+      # docs/audits/2026-07-27-gpt-audit.md and
+      # docs/audits/2026-09-22-audit.md#a-01). --no-history (current tree
+      # only) is deliberate here — the full `--no-history`-less history
+      # scan is for a one-off manual audit; gating every push on it would
+      # keep failing CI forever over the already-leaked-and-rotated token
+      # sitting in old commits, which nothing here can undo.
+      - name: Scan for leaked secrets (current tree)
+        run: python3 scripts/scan_secrets.py --no-history

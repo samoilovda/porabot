@@ -1,26 +1,15 @@
-"""The deploy job's shell script, run for real against a throwaway git repo
-with stubbed docker/backup commands: a deploy that fails at any step must
-leave the server checkout on the commit that is actually live, because the
-next deploy takes that checkout as its rollback point."""
+"""deploy/autodeploy.sh, run for real against throwaway git repos with stubbed
+docker/curl/backup commands: only a tested commit goes live, and a deploy that
+fails at any step leaves the server on the commit and image that were live."""
 
+import json
 import os
-import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
-WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "deploy.yml"
-
-
-def _deploy_script(project: Path, orchestrator: Path) -> str:
-    text = WORKFLOW.read_text(encoding="utf-8")
-    body = re.search(r"^ {10}script: \|\n((?: {12}.*\n|\s*\n)+)", text, re.MULTILINE).group(1)
-    script = "\n".join(line[12:] for line in body.splitlines())
-    script = script.replace("${{ secrets.PROJECT_PATH }}", str(project))
-    script = script.replace("${{ secrets.ORCHESTRATOR_PATH }}", str(orchestrator))
-    assert "${{" not in script
-    return script
+SCRIPT = Path(__file__).resolve().parent.parent / "deploy" / "autodeploy.sh"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -33,79 +22,130 @@ def _executable(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-@pytest.fixture
-def server(tmp_path):
-    """origin/main has a new commit; the server checkout is on the old one."""
-    origin, project, orchestrator, stubs = (tmp_path / n for n in ("origin", "project", "orchestrator", "stubs"))
-    for folder in (origin, orchestrator, stubs):
-        folder.mkdir()
-    _git(origin, "init", "-q", "-b", "main")
-    (origin / "scripts").mkdir()
-    _executable(origin / "scripts" / "backup.sh", 'exit "${BACKUP_EXIT:-0}"')
-    _executable(origin / "scripts" / "verify_backup.sh", "exit 0")
-    _git(origin, "add", ".")
-    _git(origin, "commit", "-qm", "old")
-    old = _git(origin, "rev-parse", "HEAD")
-    _git(tmp_path, "clone", "-q", str(origin), str(project))
-    _git(origin, "commit", "-qm", "new", "--allow-empty")
-    new = _git(origin, "rev-parse", "HEAD")
+def _checks(conclusion: str | None, name: str = "test") -> str:
+    status = "completed" if conclusion else "in_progress"
+    run = {"name": name, "status": status, "conclusion": conclusion, "app": {"slug": "github-actions"}}
+    return json.dumps({"check_runs": [run]})
 
-    log = tmp_path / "compose.log"
-    # `docker compose up` logs the commit it was started on; the new one may be told to fail.
-    _executable(
-        stubs / "docker",
-        f"""if [ "$1" = compose ]; then
-  sha="$(git -C '{project}' rev-parse HEAD)"
-  echo "$sha" >> '{log}'
-  [ "$sha" = "$DEPLOY_SHA" ] && exit "${{UP_EXIT:-0}}"
-  exit 0
-fi
-echo "${{HEALTH:-healthy}}\"""",
-    )
-    _executable(stubs / "sleep", "exit 0")
 
-    def deploy(**env: str) -> tuple[int, str, list[str]]:
-        result = subprocess.run(
-            ["bash", "-c", _deploy_script(project, orchestrator)],
-            env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "DEPLOY_SHA": new, **env},
-            capture_output=True, text=True,
+class Server:
+    """origin/main has a new commit; the live checkout is on the old one."""
+
+    def __init__(self, tmp: Path) -> None:
+        self.origin, self.base, self.project, stubs = (tmp / n for n in ("origin", "base", "bots", "stubs"))
+        for folder in (self.origin, self.base, self.project / "src", stubs):
+            folder.mkdir(parents=True)
+        self.live = self.project / "src" / "porabot"
+        _git(self.origin, "init", "-q", "-b", "main")
+        (self.origin / "scripts").mkdir()
+        _executable(self.origin / "scripts" / "backup.sh", 'exit "${BACKUP_EXIT:-0}"')
+        _executable(self.origin / "scripts" / "verify_backup.sh", "exit 0")
+        _git(self.origin, "add", ".")
+        _git(self.origin, "commit", "-qm", "old")
+        self.old = _git(self.origin, "rev-parse", "HEAD")
+        _git(tmp, "clone", "-q", str(self.origin), str(self.live))
+        _git(tmp, "clone", "-q", str(self.origin), str(self.base / "repo"))
+        _git(self.origin, "commit", "-qm", "new", "--allow-empty")
+        self.new = _git(self.origin, "rev-parse", "HEAD")
+
+        self.ups = tmp / "ups.log"
+        latest = tmp / "latest"
+        latest.write_text("old-image")
+        # `compose up` logs "<live commit> <image behind :latest>".
+        _executable(
+            stubs / "docker",
+            f"""case "$1" in
+  build) exit "${{BUILD_EXIT:-0}}" ;;
+  tag) [ "${{3##*:}}" = latest ] && echo "${{2##*:}}" > '{latest}'; exit 0 ;;
+  compose)
+    echo "$(git -C '{self.live}' rev-parse HEAD) $(cat '{latest}')" >> '{self.ups}'
+    [ "$(cat '{latest}')" = prev ] || exit "${{UP_EXIT:-0}}" ;;
+  inspect)
+    [ "$(cat '{latest}')" = prev ] && {{ echo "running healthy"; exit 0; }}
+    echo "running ${{HEALTH:-healthy}}" ;;
+esac""",
         )
-        started = log.read_text().split() if log.exists() else []
-        return result.returncode, _git(project, "rev-parse", "HEAD"), started
+        _executable(stubs / "curl", 'case "$*" in *check-runs*) echo "$CHECKS" ;; *) exit "${PUBLIC_EXIT:-0}" ;; esac')
+        _executable(stubs / "sleep", "exit 0")
+        self.path = f"{stubs}:{os.environ['PATH']}"
 
-    return deploy, old, new
+    def run(self, *args: str, **env: str) -> int:
+        env = {
+            **os.environ, "PATH": self.path, "CHECKS": _checks("success"),
+            "PORABOT_AUTODEPLOY_BASE": str(self.base), "PORABOT_ORCHESTRATOR": str(self.project), **env,
+        }
+        return subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True).returncode
 
+    @property
+    def head(self) -> str:
+        return _git(self.live, "rev-parse", "HEAD")
 
-def test_successful_deploy_stays_on_the_new_commit(server) -> None:
-    deploy, _old, new = server
-    assert deploy() == (0, new, [new])
+    @property
+    def started(self) -> list[str]:
+        return self.ups.read_text().splitlines() if self.ups.exists() else []
 
-
-def test_failed_backup_returns_the_checkout_without_touching_the_container(server) -> None:
-    deploy, old, _new = server
-    code, head, started = deploy(BACKUP_EXIT="1")
-    assert code != 0
-    assert head == old
-    assert started == []
-
-
-def test_failed_build_returns_the_checkout_and_restarts_the_previous_code(server) -> None:
-    deploy, old, new = server
-    code, head, started = deploy(UP_EXIT="1")
-    assert code != 0
-    assert head == old
-    assert started == [new, old]
+    def state(self, name: str) -> str | None:
+        file = self.base / "state" / name
+        return file.read_text().strip() if file.exists() else None
 
 
-def test_unhealthy_container_is_rolled_back(server) -> None:
-    deploy, old, new = server
-    code, head, started = deploy(HEALTH="unhealthy")
-    assert code != 0
-    assert head == old
-    assert started == [new, old]
+@pytest.fixture
+def server(tmp_path) -> Server:
+    return Server(tmp_path)
 
 
-def test_the_action_does_not_rewrite_the_script() -> None:
-    """script_stop inserts an exit check after every line, which used to end
-    the rollback on its first line."""
-    assert not re.search(r"^\s*script_stop:", WORKFLOW.read_text(encoding="utf-8"), re.MULTILINE)
+def test_tested_commit_goes_live(server) -> None:
+    assert server.run() == 0
+    assert server.head == server.new
+    assert server.started == [f"{server.new} {server.new}"]
+    assert (server.state("deployed"), server.state("failed")) == (server.new, None)
+
+
+def test_nothing_happens_when_main_is_already_live(server) -> None:
+    server.run()
+    assert server.run() == 0
+    assert len(server.started) == 1
+
+
+@pytest.mark.parametrize("checks", [_checks(None), '{"check_runs": []}', _checks("success", name="deploy")])
+def test_waits_until_the_test_job_has_passed(server, checks) -> None:
+    assert server.run(CHECKS=checks) == 0
+    assert (server.head, server.started, server.state("failed")) == (server.old, [], None)
+    assert server.run() == 0
+    assert server.head == server.new
+
+
+@pytest.mark.parametrize("mode", [(), ("--force",)])
+def test_red_commit_is_never_deployed(server, mode) -> None:
+    assert server.run(*mode, CHECKS=_checks("failure")) != 0
+    assert (server.head, server.started, server.state("failed")) == (server.old, [], server.new)
+
+
+@pytest.mark.parametrize("broken", [{"BUILD_EXIT": "1"}, {"BACKUP_EXIT": "1"}])
+def test_failure_before_the_switch_does_not_touch_the_bot(server, broken) -> None:
+    assert server.run(**broken) != 0
+    assert (server.head, server.started, server.state("failed")) == (server.old, [], server.new)
+
+
+@pytest.mark.parametrize("broken", [{"UP_EXIT": "1"}, {"HEALTH": "unhealthy"}, {"PUBLIC_EXIT": "1"}])
+def test_failure_after_the_switch_restores_the_previous_code(server, broken) -> None:
+    assert server.run(**broken) != 0
+    assert server.head == server.old
+    assert server.started == [f"{server.new} {server.new}", f"{server.old} prev"]
+    assert server.state("failed") == server.new
+
+
+def test_failed_commit_is_retried_only_by_force(server) -> None:
+    server.run(HEALTH="unhealthy")
+    assert server.run() == 0
+    assert server.head == server.old
+    assert server.run("--force") == 0
+    assert server.head == server.new
+
+
+def test_rollback_is_not_undone_by_the_timer(server) -> None:
+    server.run()
+    assert server.run("--rollback") == 0
+    assert server.head == server.old
+    assert server.run() == 0
+    assert server.head == server.old

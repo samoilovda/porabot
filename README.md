@@ -87,11 +87,11 @@ Recognized repeats: every day / morning / evening, weekdays, weekends, every wee
 
 ## Test coverage
 
-A full regression suite (`python -m pytest -q`) runs on every push and PR; see `deploy.yml`'s `test` job for the exact command. The count changes with every PR, so it isn't pinned here — run `python -m pytest --collect-only -q` for the current number.
+A full regression suite (`python -m pytest -q`) runs on every push and PR; see `ci.yml`'s `test` job for the exact command. The count changes with every PR, so it isn't pinned here — run `python -m pytest --collect-only -q` for the current number.
 
 Tests follow the regression style: each test was written to fail on the specific bug it guards, then the fix was applied. Test files live in `tests/`, mirroring the layout of `bot/`.
 
-CI (`deploy.yml`) runs the full suite on every push to `main` and gates deployment — the VPS is only updated if the whole suite passes.
+CI (`ci.yml`) runs the full suite on every push to `main` and gates deployment — the server (`deploy/`) only picks up a commit if the whole suite passed on it.
 
 ---
 

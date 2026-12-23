@@ -91,11 +91,11 @@ Repeticiones reconocidas: cada día / mañana / noche, días laborables, fines d
 python -m pytest -q
 ```
 
-La suite completa de regresión corre en cada push y PR (comando exacto en `deploy.yml`, tarea `test`). El número exacto de tests no se fija aquí porque cambia con cada PR — ejecuta `python -m pytest --collect-only -q` para ver el actual.
+La suite completa de regresión corre en cada push y PR (comando exacto en `ci.yml`, tarea `test`). El número exacto de tests no se fija aquí porque cambia con cada PR — ejecuta `python -m pytest --collect-only -q` para ver el actual.
 
 Los tests siguen el estilo de regresión: cada test se escribió para fallar con el bug concreto que protege, y luego se aplicó la corrección. Los archivos de test viven en `tests/`, reflejando la estructura de `bot/`.
 
-CI (`deploy.yml`) ejecuta todos los tests en cada push a `main` y bloquea el despliegue si alguno falla — el VPS solo se actualiza si toda la suite pasa.
+CI (`ci.yml`) ejecuta todos los tests en cada push a `main`; el servidor (`deploy/`) solo despliega un commit si toda la suite pasó en él.
 
 ---
 

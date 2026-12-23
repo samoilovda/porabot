@@ -310,14 +310,7 @@ docker inspect --format='{{.State.Health.Status}}' porabot
 
 ## Update Bot After Code Changes
 
-```bash
-# Pull latest code (if using git)
-git pull origin main
-
-# Rebuild container
-docker compose down
-docker compose up -d --build
-```
+The production server updates itself from `main`: see [`deploy/README.md`](deploy/README.md). On any other installation: `git pull origin main && docker compose up -d --build`.
 
 ---
 

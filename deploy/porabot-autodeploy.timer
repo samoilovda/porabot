@@ -1,0 +1,10 @@
+# /etc/systemd/system/porabot-autodeploy.timer, see deploy/README.md
+[Unit]
+Description=Porabot: check origin/main every five minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

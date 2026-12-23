@@ -22,7 +22,7 @@ Telegram bot (aiogram 3, SQLite, APScheduler): reminders and habits, tasks creat
 
 ## Documents
 Current:
-- `DEPLOYMENT.md` — server env, backups, optional web server/Mini App, healthcheck. Its "Update Bot After Code Changes" section is superseded by `.github/workflows/deploy.yml`.
+- `DEPLOYMENT.md` — server env, backups, optional web server/Mini App, healthcheck. Its "Update Bot After Code Changes" section is superseded by `deploy/README.md`.
 - `README.md` — product features and architecture notes (English; `README.ru.md`, `README.es.md` are translations).
 - `running_guide.md` — local install, incl. the Debian `docopt` workaround (Russian; its `cd` path is the author's, ignore it).
 
@@ -30,7 +30,7 @@ Descriptive snapshots, may be stale: `BOT_OVERVIEW.md` (dated 2026-07-16), `ROAD
 
 Historical — do not read unless the task names them: `docs/audits/*` (dated audits, `REWORK_PLAN_*`), `docs/plans/*` (executed plans), `docs/reviews/*` (dated reviews).
 
-Precedence when sources disagree: code and tests > `.github/workflows/deploy.yml` > `DEPLOYMENT.md` > `README.md` > snapshots.
+Precedence when sources disagree: code and tests > `deploy/README.md` > `DEPLOYMENT.md` > `README.md` > snapshots.
 
 ## Commands
 Python 3.11 (CI and Dockerfile); other versions are not guaranteed.
@@ -43,9 +43,9 @@ Python 3.11 (CI and Dockerfile); other versions are not guaranteed.
 - Run locally: `python -m bot` with `.env` per `.env.example`, using a separate test bot token from @BotFather and your own `ADMIN_ID`, never the production token. Not run: no test token available. It writes `porabot.db`, `jobs.sqlite`, `heartbeat` to the CWD.
 
 ## Deploy
-- Push to `main` runs the `test` job, then the `deploy` job (SSH to the VPS). PRs run `test` only.
-- Deploy checks out the exact tested SHA, runs `scripts/backup.sh` and `scripts/verify_backup.sh` (both block on failure), then `docker compose up -d --build porabot_bot` using the orchestrator's compose file, not this repo's `docker-compose.yml`. Rollback to the previous SHA if the container is unhealthy.
-- Host, paths and keys live in GitHub secrets. Do not take host names from old commit messages or docs.
+- PRs and pushes to `main` run the `test` job (`.github/workflows/ci.yml`). The server polls `origin/main` every 5 minutes (`deploy/autodeploy.sh`, `porabot-autodeploy.timer`) and deploys a commit once `test` has passed on it.
+- Deploy builds the exact tested SHA, runs `scripts/backup.sh` and `scripts/verify_backup.sh` (both block on failure), then `docker compose up -d --no-build porabot_bot` using the orchestrator's compose file, not this repo's `docker-compose.yml`. Rollback to the previous image and SHA if the container is unhealthy.
+- GitHub holds no server key. Never add one. Do not take host names from old commit messages or docs.
 - Never merge a PR yourself; open it and stop. Never push to `main`.
 
 ## Working rules

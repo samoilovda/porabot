@@ -16,7 +16,7 @@ After `--rollback` the timer skips the current `origin/main`; the next commit de
 ## Install
 From a checkout of this repository on the server:
 ```bash
-sudo install -d -o deploy -g deploy -m 750 /srv/porabot-autodeploy
+sudo install -d -o deploy -g deploy -m 755 /srv/porabot-autodeploy
 sudo -u deploy git clone -q https://github.com/samoilovda/porabot /srv/porabot-autodeploy/repo
 sudo install -o deploy -g deploy -m 755 deploy/autodeploy.sh /srv/porabot-autodeploy/
 sudo install -m 644 deploy/porabot-autodeploy.service deploy/porabot-autodeploy.timer /etc/systemd/system/

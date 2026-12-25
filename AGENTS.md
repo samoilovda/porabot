@@ -34,13 +34,13 @@ Precedence when sources disagree: code and tests > `deploy/README.md` > `DEPLOYM
 
 ## Commands
 Python 3.11 (CI and Dockerfile); other versions are not guaranteed.
-- Setup: `pip install "setuptools<81" wheel && pip install -r requirements.lock pytest pytest-asyncio ruff`. The `setuptools<81` pin is mandatory (natasha → pymorphy2 needs `pkg_resources`). If `docopt` fails to build on Debian/Ubuntu system Python, see `running_guide.md`.
-- Tests: `python -m pytest -q` (`conftest.py` sets a dummy `BOT_TOKEN` and in-memory DB).
-- Lint: `ruff check .` (no Python formatter).
-- Secrets scan: `python3 scripts/scan_secrets.py --no-history`.
+- Setup (per checkout or worktree): `uv venv --python 3.11 .venv && uv pip install --python .venv/bin/python "setuptools<81" wheel && uv pip install --python .venv/bin/python -r requirements.lock pytest pytest-asyncio ruff`. The `setuptools<81` pin is mandatory (natasha → pymorphy2 needs `pkg_resources`). If `docopt` fails to build on Debian/Ubuntu system Python, see `running_guide.md`.
+- Tests: `.venv/bin/python -m pytest -q` (`conftest.py` sets a dummy `BOT_TOKEN` and in-memory DB).
+- Lint: `.venv/bin/ruff check .` (no Python formatter).
+- Secrets scan: `python3 scripts/scan_secrets.py --no-history`. It needs a `.git` directory, so it stops with an error in a worktree; CI runs it on the PR.
 - Mini App: `npm ci && npm test`. Needs Chrome/Chromium: `CHROMIUM_PATH`, else `/usr/bin/chromium` or `/usr/bin/google-chrome`. macOS: `CHROMIUM_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm test`.
 - Before a PR run all four; CI runs the same.
-- Run locally: `python -m bot` with `.env` per `.env.example`, using a separate test bot token from @BotFather and your own `ADMIN_ID`, never the production token. Not run: no test token available. It writes `porabot.db`, `jobs.sqlite`, `heartbeat` to the CWD.
+- Run locally: `.venv/bin/python -m bot` with `.env` per `.env.example`, using a separate test bot token from @BotFather and your own `ADMIN_ID`, never the production token. Not run: no test token available. It writes `porabot.db`, `jobs.sqlite`, `heartbeat` to the CWD.
 
 ## Deploy
 - PRs and pushes to `main` run the `test` job (`.github/workflows/ci.yml`). The server polls `origin/main` every 5 minutes (`deploy/autodeploy.sh`, `porabot-autodeploy.timer`) and deploys a commit once `test` has passed on it.

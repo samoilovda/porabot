@@ -30,7 +30,10 @@ Recognized repeats: every day / morning / evening, weekdays, weekends, every wee
 
 ### Reminders
 
-- **One-time and recurring** — daily, weekly, or any `RRULE`-expressible pattern
+- **One-time and recurring** — daily, weekly, or any `RRULE`-expressible pattern, plus **repeat after completion** (e.g. "every 14 days after completion" or toggled in the repeat builder) where the next occurrence is scheduled from the day you mark it done
+- **Advance pre-reminders** — optional early ping before the due time (e.g. "15 min before", "за 30 мин", or via task settings: 5m / 15m / 30m / 1h / 1d); also exported as `VALARM` in the `.ics` feed
+- **Media attachments & forwarding** — forward messages (with or without captions) or send a photo, document, video, or audio directly to attach it to the reminder and receive it back when the reminder fires
+- **Focus timer (25 min)** — one-tap `🎯 Focus 25m` button on reminder notifications and task cards starts a persistent focus timer, pauses nagging while you work, and checks in when time is up (Done / +25m / +15m / Snooze)
 - **Nagging mode** — follow-up every 5 minutes, capped at a per-task repeat limit (default 3)
 - **Snooze** — 15/30 min, 1/2 hours, a day, morning/afternoon/evening/night, or a custom time; snoozing one occurrence of a recurring task keeps the series' own next occurrence and shows "snoozed until …" in the list (the confirmation also names the next scheduled repeat when it comes before the snoozed time; deleting, pausing, or changing the repeat rule drops the snooze; it survives a restart). The morning brief shows the snoozed time, and Done on the snoozed habit notification credits its original cycle. A postponed habit cycle and its next repeat can both send at the same time.
 - **Reply from the notification** — Telegram doesn't let bots add buttons to the phone notification, so reply to a reminder with text instead (the notification's Reply field works): `+` / `done` / `готово` / `hecho` / `feito` marks it done, `+30` (or `15`, `1h`, `2h`, `snooze`) snoozes it. The reply applies to the quoted reminder, or, if nothing is quoted, to the last reminder sent within the past 3 hours; the bot answers with a short confirmation. Any other text still creates a task.

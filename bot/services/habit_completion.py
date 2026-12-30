@@ -6,7 +6,9 @@ from datetime import datetime, timedelta
 
 from bot.database.dao.habit_event import cycle_key_for_fixed, cycle_key_for_fluid
 from bot.database.models import UiContext
+from bot.services.completion_cycle import close_cycle, is_completion_based, reopen_cycle
 from bot.services.ui_context import now_utc
+from bot.utils.time_ext import to_utc_aware
 
 _FIELDS = (
     "completed_at",
@@ -24,7 +26,8 @@ _DATES = {"completed_at", "completed_for_execution_time", "habit_last_completed_
 
 
 async def set_daily_completion(dao, events, task, user, cycle, *, undo=False):
-    """Caller validates ownership, pause, current day and the due identifier."""
+    """Caller validates ownership, pause, current day and the due identifier,
+    and brings the scheduler in line afterwards (experience.habit_action)."""
     from sqlalchemy import update
 
     from bot.database.models import Reminder
@@ -57,6 +60,8 @@ async def set_daily_completion(dao, events, task, user, cycle, *, undo=False):
             value = before[field]
             setattr(task, field, datetime.fromisoformat(value) if field in _DATES and value is not None else value)
         await events.delete_for_cycle(task.id, key)
+        if not fluid:
+            await reopen_cycle(dao, task, int(to_utc_aware(cycle).timestamp()))
         snapshot.result = "undone"
     else:
         if await events.has_event_for_cycle(task.id, key):
@@ -93,9 +98,12 @@ async def set_daily_completion(dao, events, task, user, cycle, *, undo=False):
             await dao.mark_fluid_habit_done_today(task.id, user.timezone)
         else:
             await dao.apply_habit_streak_completion(task.id, due_at_utc_naive=cycle, completed_at_utc_naive=now_utc())
-            await dao.mark_done(task.id)
-            if task.execution_time == cycle:
-                task.completed_for_execution_time = cycle
+            if is_completion_based(task) and task.execution_time == cycle:
+                await close_cycle(dao, task, user.timezone, done=True)
+            else:
+                await dao.mark_done(task.id)
+                if task.execution_time == cycle:
+                    task.completed_for_execution_time = cycle
         snapshot.result = "done"
     await dao.session.commit()
     return True

@@ -26,6 +26,7 @@ from typing import Optional
 import dateparser.search
 from natasha import DatesExtractor, MorphVocab
 
+from bot.utils.tags import extract_tags_and_priority
 from bot.utils.timezone import resolve_timezone
 
 logger = logging.getLogger(__name__)
@@ -291,6 +292,57 @@ _INTERVAL_RE = re.compile(
     + "|".join(u for u, _ in _UNIT_FREQ) + r")(?![^\W\d_])",
     re.IGNORECASE,
 )
+_AFTER_COMPLETION_INTERVAL_RE = re.compile(
+    r"(?<![^\W\d_])(?:(?:кажд(?:ые|ый|ую)|через)\s+(\d{1,3})\s+("
+    + "|".join(u for u, _ in _UNIT_FREQ)
+    + r")\s+после\s+(?:выполнения|завершения)"
+    r"|(?:every\s+)?(\d{1,3})\s+("
+    + "|".join(u for u, _ in _UNIT_FREQ)
+    + r")\s+after\s+(?:completion|done|completing|finishing)"
+    r"|(?:cada\s+)?(\d{1,3})\s+("
+    + "|".join(u for u, _ in _UNIT_FREQ)
+    + r")\s+(?:tras|despu[eé]s\s+de)\s+(?:completar|terminar|hacerlo)"
+    r"|(?:a\s+cada\s+|cada\s+)?(\d{1,3})\s+("
+    + "|".join(u for u, _ in _UNIT_FREQ)
+    + r")\s+(?:ap[oó]s|depois\s+de)\s+(?:concluir|terminar|fazer))(?![^\W\d_])",
+    re.IGNORECASE,
+)
+_AFTER_COMPLETION_SUFFIX_RE = re.compile(
+    r"(?<![^\W\d_])(?:после\s+(?:выполнения|завершения)|after\s+(?:completion|done|completing|finishing)|"
+    r"(?:tras|despu[eé]s\s+de)\s+(?:completar|terminar|hacerlo)|"
+    r"(?:ap[oó]s|depois\s+de)\s+(?:concluir|terminar|fazer))(?![^\W\d_])",
+    re.IGNORECASE,
+)
+_MAX_REMIND_BEFORE_MINUTES = 7 * 24 * 60
+_REMIND_BEFORE_NUM_RE = re.compile(
+    r"(?<![^\W\d_])(?:"
+    r"(?:(?:напомни(?:ть|те)?|предупреди(?:ть|те)?)\s+)?за\s+(\d{1,3})\s*(мин(?:ут[уы]?)?|час(?:а|ов)?|ч)"
+    r"|(?:напомни(?:ть|те)?|предупреди(?:ть|те)?)\s+за\s+(\d{1,2})\s*(дн(?:я|ей)|день)"
+    r"|(?:remind(?:\s+me)?\s+)?(\d{1,3})\s*(min(?:ute)?s?|m|hours?|hrs?|h|days?)\s+(?:before|early|earlier|ahead)"
+    r"|(?:avisar?\s+)?(\d{1,3})\s*(min(?:uto)?s?|horas?|h|d[ií]as?|dias?)\s+antes"
+    r")(?![^\W\d_])",
+    re.IGNORECASE,
+)
+_REMIND_BEFORE_WORD_RE = re.compile(
+    r"(?<![^\W\d_])(?:"
+    r"(?:(?:напомни(?:ть|те)?|предупреди(?:ть|те)?)\s+)?за\s+(полчаса|час)"
+    r"|(?:remind(?:\s+me)?\s+)?(half\s+an\s+hour|an?\s+hour)\s+(?:before|early|earlier|ahead)"
+    r"|(?:avisar?\s+)?(media\s+hora|una\s+hora|meia\s+hora|uma\s+hora)\s+antes"
+    r")(?![^\W\d_])",
+    re.IGNORECASE,
+)
+_NOTICE_VERB_RE = re.compile(r"(?:напомни|предупреди|remind|avisa)", re.IGNORECASE)
+# "за час ДО поезда", "15 min antes DE comer": cutting the offset out would
+# leave a broken phrase.
+_BEFORE_OBJECT_RE = re.compile(r"(?:до|перед|de|del|da|do|das|dos|que)(?!\w)", re.IGNORECASE)
+_CLOCK_AT_END_RE = re.compile(
+    r"(?:\d{1,2}[:.]\d{2}(?:\s*[ap]\.?m\.?)?"
+    r"|\d{1,2}\s*(?:[ap]\.?m\.?|утра|дня|вечера|ночи|час(?:а|ов)?|h)"
+    r"|(?<!\w)(?:в|во|at|a\s+las?|às|as)\s+\d{1,2})"
+    r"(?:\s+(?:сегодня|завтра|послезавтра|today|tomorrow|hoy|mañana|hoje|amanhã|"
+    r"(?:(?:в|во|on|el|na|no)\s+)?(?:" + _WEEKDAY_ALT + r")))?[\s,;.\-—–]*$",
+    re.IGNORECASE,
+)
 _MONTH_EVERY = r"(?:каждого\s+месяца|каждый\s+месяц|ежемесячно|every\s+month|of\s+every\s+month|monthly|de\s+cada\s+mes|cada\s+mes|todo\s+m[eê]s|de\s+cada\s+m[eê]s|mensalmente)"
 _MONTHDAY = r"(\d{1,2})(?:-?(?:го|е|st|nd|rd|th|º|°))?(?:\s+(?:числа|число))?"
 _MONTHLY_RE = re.compile(
@@ -351,6 +403,66 @@ def _weekday_codes(listing: str) -> list[str]:
                 codes.add(code)
                 break
     return [c for c in _WEEKDAY_ORDER if c in codes]
+
+
+def _is_advance_notice(text: str, m: re.Match) -> bool:
+    """Whether an offset phrase asks for advance notice, or is just part of
+    the task ("отправить отчет за 2 часа", "2 days before her birthday").
+
+    Asks for it: "напомни/remind me/avisar ..." in the phrase itself, or the
+    phrase closing the message right after the clock time ("созвон завтра в
+    15:00 за 15 мин"). Never when it says before WHAT ("за час до поезда")."""
+    tail = text[m.end():].strip()
+    if _BEFORE_OBJECT_RE.match(tail):
+        return False
+    if _NOTICE_VERB_RE.match(m.group(0)):
+        return True
+    # What may still follow: a repeat rule, "after completion", #tags, !priority.
+    tail = extract_completion_repeat(tail)[0]
+    tail = extract_recurrence(tail)[0]
+    tail = extract_tags_and_priority(_AFTER_COMPLETION_SUFFIX_RE.sub("", tail))[0]
+    if re.search(r"\w", tail):
+        return False
+    return _CLOCK_AT_END_RE.search(text[: m.start()]) is not None
+
+
+def extract_remind_before(text: str) -> tuple[str, Optional[int]]:
+    """Extract an advance-notice offset ("за 15 мин", "30m before", "15 min antes")
+    and return ``(text_without_phrase, minutes)``."""
+    for m in _REMIND_BEFORE_NUM_RE.finditer(text):
+        amount_raw, unit = (g for g in m.groups() if g is not None)
+        amount, unit = int(amount_raw), unit.lower()
+        if unit.startswith(("мин", "min")) or unit == "m":
+            minutes = amount
+        elif unit.startswith(("час", "hour", "hr", "hora")) or unit in ("ч", "h"):
+            minutes = amount * 60
+        else:
+            minutes = amount * 24 * 60
+        if 1 <= minutes <= _MAX_REMIND_BEFORE_MINUTES and _is_advance_notice(text, m):
+            return _cut(text, m), minutes
+    for m in _REMIND_BEFORE_WORD_RE.finditer(text):
+        if not _is_advance_notice(text, m):
+            continue
+        token = next(g for g in m.groups() if g is not None).lower()
+        minutes = 30 if any(k in token for k in ("полчаса", "half", "media", "meia")) else 60
+        return _cut(text, m), minutes
+    return text, None
+
+
+def extract_completion_repeat(text: str) -> tuple[str, Optional[str], bool]:
+    """Detect completion-based recurrence ("через 14 дней после выполнения",
+    "every 10 days after completion", etc.)."""
+    m = _AFTER_COMPLETION_INTERVAL_RE.search(text)
+    if m:
+        groups = [g for g in m.groups() if g is not None]
+        if len(groups) == 2:
+            n = int(groups[0])
+            unit = groups[1]
+            freq = next(f for pattern, f in _UNIT_FREQ if re.fullmatch(pattern, unit, re.IGNORECASE))
+            if 1 <= n <= 365:
+                rrule = f"FREQ={freq}" + (f";INTERVAL={n}" if n > 1 else "")
+                return _cut(text, m), rrule, True
+    return text, None, False
 
 
 def extract_recurrence(text: str) -> tuple[str, Optional[str]]:
@@ -461,6 +573,8 @@ class ParsedInput:
     parse_source: str = "none"
     rrule_string: Optional[str] = None
     date_only: bool = False
+    repeat_after_completion: bool = False
+    remind_before_minutes: Optional[int] = None
 
 
 # ---------------------------------------------------------------------------
@@ -652,7 +766,15 @@ class InputParser:
         tz_obj = resolve_timezone(timezone)
         now_local = datetime.now(tz_obj)
 
-        core_text, rrule_string = extract_recurrence(text)
+        core_text, remind_before_minutes = extract_remind_before(text)
+        core_text, rrule_string, repeat_after_completion = extract_completion_repeat(core_text)
+        if rrule_string is None:
+            core_text, rrule_string = extract_recurrence(core_text)
+            if rrule_string is not None:
+                suffix_match = _AFTER_COMPLETION_SUFFIX_RE.search(core_text)
+                if suffix_match:
+                    core_text = _cut(core_text, suffix_match)
+                    repeat_after_completion = True
         numeric = extract_numeric_date(core_text, language, now_local.date())
         if numeric is not None:
             numeric_date, match = numeric
@@ -699,6 +821,8 @@ class InputParser:
             parse_source=parse_source,
             rrule_string=rrule_string,
             date_only=date_only,
+            repeat_after_completion=repeat_after_completion,
+            remind_before_minutes=remind_before_minutes,
         )
 
     def _parse_around_durations(self, text: str, timezone: str) -> ParsedInput:

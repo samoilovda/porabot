@@ -259,9 +259,9 @@ def transcript_lines(text: str) -> str:
     return "\n".join(line.strip() for line in _SENTENCE_END_RE.split(text) if line.strip())
 
 
-@router.message(
-    StateFilter(None, HealthDiary.active, HealthDiary.training), F.voice | F.audio, ~F.forward_origin
-)
+# An audio FILE outside the diary is an ordinary attachment to a reminder.
+@router.message(StateFilter(HealthDiary.active, HealthDiary.training), F.audio, ~F.forward_origin)
+@router.message(StateFilter(None, HealthDiary.active, HealthDiary.training), F.voice, ~F.forward_origin)
 async def voice_in_diary(message: Message, user: User, health_dao: HealthDAO, l10n: dict[str, Any]) -> None:
     """A voice note from the owner, in diary mode or outside any flow. The
     bot has no other use for voice, so it needs no mode; it does not switch

@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from bot.database.dao.habit_event import HabitEventDAO, cycle_key_for_fluid
 from bot.database.dao.reminder import ReminderDAO
-from bot.database.models import Reminder, User
+from bot.database.models import Reminder, User, is_completion_based
 from bot.utils.time_ext import habit_cycle_grace, occurrences_between_utc
 from bot.utils.timezone import resolve_timezone
 
@@ -72,6 +72,11 @@ async def _sweep_fixed_habits(session, reminder_dao: ReminderDAO, habit_event_da
         )
     )
     for reminder in result.scalars().all():
+        if is_completion_based(reminder):
+            # Its cycle stays open until answered, however late — there is no
+            # calendar slot to miss, and a "missed" event would make the later
+            # Done look like a duplicate.
+            continue
         rule = reminder.rrule_string if reminder.is_recurring else None
         anchor = reminder.rrule_dtstart or reminder.execution_time
         last_done = reminder.habit_last_completed_due_at

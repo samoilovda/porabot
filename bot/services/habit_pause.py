@@ -93,10 +93,12 @@ async def apply_pause(reminder, user_tz: str, scheduler_service, session, until:
         return False
 
     if resume_at is not None:
+        from bot.services.scheduler import sync_pre_reminder
         from bot.utils.time_ext import to_utc_aware
 
         scheduler_service.remove_nagging_job(reminder.id)
         if hasattr(scheduler_service, "remove_snooze_job"):
             scheduler_service.remove_snooze_job(reminder.id)
         scheduler_service.schedule_reminder(reminder.id, to_utc_aware(resume_at), is_nagging=reminder.is_nagging)
+        sync_pre_reminder(scheduler_service, reminder)
     return True

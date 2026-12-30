@@ -6,6 +6,7 @@ from datetime import time as dt_time
 from typing import Optional
 
 import pytz
+from dateutil.relativedelta import relativedelta
 from dateutil.rrule import rrulestr
 
 from bot.utils.timezone import resolve_timezone
@@ -268,6 +269,68 @@ def previous_occurrence_utc(
     if prev_local_naive is None:
         return None
     return to_utc_naive(user_tz.localize(prev_local_naive))
+
+
+def occurrences_before(rrule_string: str, dtstart_utc_naive: datetime, user_tz_str: str, before_utc_naive: datetime) -> int:
+    """How many occurrences of the rule precede *before_utc_naive* (wall-clock
+    comparison in the user's timezone, like next_occurrence_utc)."""
+    user_tz = resolve_timezone(user_tz_str)
+    start = to_utc_aware(dtstart_utc_naive).astimezone(user_tz).replace(tzinfo=None, microsecond=0)
+    before = to_utc_aware(before_utc_naive).astimezone(user_tz).replace(tzinfo=None, microsecond=0)
+    try:
+        return len(rrulestr(rrule_string, dtstart=start).between(start - timedelta(seconds=1), before))
+    except (ValueError, TypeError):
+        return 0
+
+
+def next_occurrence_after_completion_utc(
+    rrule_string: str,
+    base_execution_time_utc_naive: datetime,
+    user_tz_str: str,
+    completed_at_utc_naive: datetime,
+) -> Optional[datetime]:
+    """Compute the next occurrence relative to *completed_at_utc_naive* while
+    preserving the reminder's local wall-clock time (DST-safe).
+
+    Used when ``Reminder.repeat_after_completion`` is enabled: a task due on
+    May 1 at 09:00 with FREQ=DAILY;INTERVAL=14 that is actually finished on
+    May 5 schedules its next fire for May 19 at 09:00 local time.
+
+    The result is always later than the occurrence being closed, so finishing
+    a task ahead of time never brings the same occurrence back. COUNT= is
+    ignored: with an anchor that moves on every completion it would never run
+    out, so the caller counts cycles itself.
+    """
+    rrule_string = ";".join(
+        part for part in rrule_string.split(";") if not part.strip().upper().startswith("COUNT=")
+    )
+    user_tz = _safe_tz(user_tz_str)
+    base_local = _to_local_naive(base_execution_time_utc_naive, user_tz)
+    completed_local = _to_local_naive(completed_at_utc_naive, user_tz)
+    anchor_local = completed_local.replace(
+        hour=base_local.hour,
+        minute=base_local.minute,
+        second=0,
+        microsecond=0,
+    )
+    anchor_utc_naive = to_utc_naive(user_tz.localize(anchor_local))
+    after_utc = max(anchor_utc_naive, completed_at_utc_naive, base_execution_time_utc_naive)
+    parts = {k.strip().upper(): v.strip() for k, _, v in (p.partition("=") for p in rrule_string.split(";"))}
+    months = {"MONTHLY": 1, "YEARLY": 12}.get(parts.get("FREQ", "").upper())
+    if months is None or any(key.startswith("BY") for key in parts):
+        return next_occurrence_utc(rrule_string, anchor_utc_naive, user_tz_str, after_utc)
+
+    # A plain "N months/years later". RRULE skips months without the anchor's
+    # day (Jan 31 + 1 month would be Mar 31); here the day is clipped to the
+    # end of the month instead.
+    step = months * max(1, int(parts.get("INTERVAL", "1") or 1))
+    for n in range(1, 1000):
+        candidate = anchor_local + relativedelta(months=step * n)
+        candidate_utc = to_utc_naive(user_tz.localize(candidate))
+        if candidate_utc > after_utc:
+            # Empty when the candidate is past the rule's UNTIL.
+            return candidate_utc if next(iter(rrulestr(rrule_string, dtstart=candidate)), None) else None
+    return None
 
 
 def occurrences_between_utc(

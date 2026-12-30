@@ -18,8 +18,8 @@ from typing import Optional, Sequence
 import pytz
 
 from bot.database.dao.reminder import ReminderDAO
-from bot.database.models import Reminder
-from bot.services.scheduler import SchedulerService
+from bot.database.models import Reminder, is_completion_based
+from bot.services.scheduler import SchedulerService, sync_pre_reminder
 from bot.utils.time_ext import next_occurrence_utc, to_utc_aware, to_utc_naive
 from bot.utils.timezone import resolve_timezone
 
@@ -144,7 +144,14 @@ async def apply_migration(
             continue
 
         scheduled_execution_time_utc = item.new_execution_time_utc
-        if scheduled_execution_time_utc <= now_utc_naive:
+        # A "repeat after completion" habit that has already come due waits
+        # for an answer: only its wall-clock time changes. It must neither
+        # skip to the next occurrence nor ring for this one again.
+        awaiting_answer = is_completion_based(reminder) and reminder.execution_time <= now_utc_naive
+        if awaiting_answer:
+            while scheduled_execution_time_utc > now_utc_naive:
+                scheduled_execution_time_utc -= timedelta(days=1)
+        elif scheduled_execution_time_utc <= now_utc_naive:
             if getattr(reminder, "is_recurring", False) and getattr(reminder, "rrule_string", None):
                 try:
                     advanced = next_occurrence_utc(
@@ -184,6 +191,11 @@ async def apply_migration(
             reminder.completed_for_execution_time += effective_delta
         if reminder.habit_active_due_at is not None:
             reminder.habit_active_due_at += effective_delta
+        if awaiting_answer:
+            if reminder.last_fired_at is not None and reminder.last_fired_at >= prev_execution_time:
+                reminder.last_fired_at = max(reminder.last_fired_at, scheduled_execution_time_utc)
+            migrated.append(item)
+            continue
 
         try:
             scheduler_service.schedule_reminder(
@@ -191,6 +203,7 @@ async def apply_migration(
                 to_utc_aware(scheduled_execution_time_utc),
                 is_nagging=reminder.is_nagging,
             )
+            sync_pre_reminder(scheduler_service, reminder)
         except Exception:
             # Scheduler rejected the change — leave this row exactly as it
             # was rather than a half-migrated state, and don't touch the

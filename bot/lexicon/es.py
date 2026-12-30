@@ -617,4 +617,47 @@ ES: dict[str, Any] = {
     'health_plural_exercises': ['ejercicio', 'ejercicios'],
     'health_plural_days': ['día', 'días'],
     'health_plural_nights': ['noche', 'noches'],
+
+    # Media attachments
+    'media_label_photo': '📷 Foto',
+    'media_label_document': '📄 Documento',
+    'media_label_video': '🎬 Vídeo',
+    'media_label_audio': '🎵 Audio',
+    'media_label_voice': '🎤 Nota de voz',
+    'media_album_one_only': '📎 El recordatorio guarda solo un archivo del álbum; los demás no se guardan.',
+    'media_attached_note': '📎 Archivo adjunto guardado',
+
+    # Completion-based repeat
+    'btn_repeat_mode': '🔄 Modo: {mode}',
+    'repeat_mode_schedule': 'según horario',
+    'repeat_mode_after_done': 'tras completar',
+    'repeat_mode_needs_rule': 'Primero elige un intervalo de repetición.',
+    'repeat_after_done_preview': '🔄 Se repite tras completar: {rule}',
+    'repeat_after_done_next': '🔄 Próximo recordatorio: {time}',
+
+    # Advance pre-reminders
+    'btn_pre_reminder_prefix': '⏳ Avisar antes: {value}',
+    'pre_reminder_menu_title': '⏳ Aviso previo antes del recordatorio:',
+    'pre_reminder_saved': '✅ Aviso previo actualizado.',
+    'pre_reminder_preview': '⏳ Aviso previo: {value}',
+    'pre_reminder_notice': '⏳ En {minutes} min ({time}):\n{text}',
+    'pre_opt_5m': '5 min',
+    'pre_opt_15m': '15 min',
+    'pre_opt_30m': '30 min',
+    'pre_opt_1h': '1 hora',
+    'pre_opt_1d': '1 día',
+    'pre_custom_minutes': '{n} min',
+    'pre_custom_hours': '{n} h',
+    'pre_custom_days': '{n} d',
+
+    # Focus timer
+    'btn_focus_25m': '🎯 Foco 25m',
+    'btn_focus_stop': '⏹ Detener',
+    'btn_focus_more_25m': '🎯 +25 min',
+    'btn_focus_more_15m': '☕ +15 min',
+    'focus_started': '🎯 Sesión de foco: {minutes} min (hasta {end_time})\n📌 {text}',
+    'focus_started_toast': '🎯 Temporizador iniciado',
+    'focus_cancelled': '⏹ Temporizador detenido:\n📌 {text}',
+    'focus_cancelled_toast': '⏹ Temporizador detenido',
+    'focus_finished': '⏰ ¡Sesión de foco terminada ({minutes} min)!\n📌 {text}',
 }

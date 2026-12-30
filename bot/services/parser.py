@@ -26,6 +26,7 @@ from typing import Optional
 import dateparser.search
 from natasha import DatesExtractor, MorphVocab
 
+from bot.utils.tags import extract_tags_and_priority
 from bot.utils.timezone import resolve_timezone
 
 logger = logging.getLogger(__name__)
@@ -97,7 +98,7 @@ _RECURRENCE_RULES: list[tuple[re.Pattern, str]] = [
             r"\b(?:по\s+будням|в\s+будни(?:е\s+дни)?|каждый\s+будний\s+день|"
             r"every\s+weekday|on\s+weekdays|each\s+weekday|weekdays|"
             r"cada\s+d[ií]a\s+laborable|entre\s+semana|de\s+lunes\s+a\s+viernes|"
-            r"los\s+d[ií]as\s+laborables)\b",
+            r"los\s+d[ií]as\s+laborables|(?:nos\s+)?dias\s+[uú]teis|de\s+segunda\s+a\s+sexta)\b",
             re.IGNORECASE,
         ),
         "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
@@ -113,7 +114,7 @@ _RECURRENCE_RULES: list[tuple[re.Pattern, str]] = [
     (
         re.compile(
             r"\b(?:каждый\s+день|ежедневно|every\s+day|each\s+day|daily|"
-            r"cada\s+d[ií]a|diariamente|todos\s+los\s+d[ií]as)\b",
+            r"cada\s+d[ií]a|diariamente|todos\s+los\s+d[ií]as|todos?\s+(?:os\s+)?dias?)\b",
             re.IGNORECASE,
         ),
         "FREQ=DAILY",
@@ -121,7 +122,7 @@ _RECURRENCE_RULES: list[tuple[re.Pattern, str]] = [
     (
         re.compile(
             r"\b(?:каждую\s+неделю|еженедельно|every\s+week|each\s+week|weekly|"
-            r"cada\s+semana|semanalmente)\b",
+            r"cada\s+semana|semanalmente|toda\s+semana|todas\s+as\s+semanas)\b",
             re.IGNORECASE,
         ),
         "FREQ=WEEKLY",
@@ -291,6 +292,57 @@ _INTERVAL_RE = re.compile(
     + "|".join(u for u, _ in _UNIT_FREQ) + r")(?![^\W\d_])",
     re.IGNORECASE,
 )
+_AFTER_COMPLETION_INTERVAL_RE = re.compile(
+    r"(?<![^\W\d_])(?:(?:кажд(?:ые|ый|ую)|через)\s+(\d{1,3})\s+("
+    + "|".join(u for u, _ in _UNIT_FREQ)
+    + r")\s+после\s+(?:выполнения|завершения)"
+    r"|(?:every\s+)?(\d{1,3})\s+("
+    + "|".join(u for u, _ in _UNIT_FREQ)
+    + r")\s+after\s+(?:completion|done|completing|finishing)"
+    r"|(?:cada\s+)?(\d{1,3})\s+("
+    + "|".join(u for u, _ in _UNIT_FREQ)
+    + r")\s+(?:tras|despu[eé]s\s+de)\s+(?:completar|terminar|hacerlo)"
+    r"|(?:a\s+cada\s+|cada\s+)?(\d{1,3})\s+("
+    + "|".join(u for u, _ in _UNIT_FREQ)
+    + r")\s+(?:ap[oó]s|depois\s+de)\s+(?:concluir|terminar|fazer))(?![^\W\d_])",
+    re.IGNORECASE,
+)
+_AFTER_COMPLETION_SUFFIX_RE = re.compile(
+    r"(?<![^\W\d_])(?:после\s+(?:выполнения|завершения)|after\s+(?:completion|done|completing|finishing)|"
+    r"(?:tras|despu[eé]s\s+de)\s+(?:completar|terminar|hacerlo)|"
+    r"(?:ap[oó]s|depois\s+de)\s+(?:concluir|terminar|fazer))(?![^\W\d_])",
+    re.IGNORECASE,
+)
+_MAX_REMIND_BEFORE_MINUTES = 7 * 24 * 60
+_REMIND_BEFORE_NUM_RE = re.compile(
+    r"(?<![^\W\d_])(?:"
+    r"(?:(?:напомни(?:ть|те)?|предупреди(?:ть|те)?)\s+)?за\s+(\d{1,3})\s*(мин(?:ут[уы]?)?|час(?:а|ов)?|ч)"
+    r"|(?:напомни(?:ть|те)?|предупреди(?:ть|те)?)\s+за\s+(\d{1,2})\s*(дн(?:я|ей)|день)"
+    r"|(?:remind(?:\s+me)?\s+)?(\d{1,3})\s*(min(?:ute)?s?|m|hours?|hrs?|h|days?)\s+(?:before|early|earlier|ahead)"
+    r"|(?:avisar?\s+)?(\d{1,3})\s*(min(?:uto)?s?|horas?|h|d[ií]as?|dias?)\s+antes"
+    r")(?![^\W\d_])",
+    re.IGNORECASE,
+)
+_REMIND_BEFORE_WORD_RE = re.compile(
+    r"(?<![^\W\d_])(?:"
+    r"(?:(?:напомни(?:ть|те)?|предупреди(?:ть|те)?)\s+)?за\s+(полчаса|час)"
+    r"|(?:remind(?:\s+me)?\s+)?(half\s+an\s+hour|an?\s+hour)\s+(?:before|early|earlier|ahead)"
+    r"|(?:avisar?\s+)?(media\s+hora|una\s+hora|meia\s+hora|uma\s+hora)\s+antes"
+    r")(?![^\W\d_])",
+    re.IGNORECASE,
+)
+_NOTICE_VERB_RE = re.compile(r"(?:напомни|предупреди|remind|avisa)", re.IGNORECASE)
+# "за час ДО поезда", "15 min antes DE comer": cutting the offset out would
+# leave a broken phrase.
+_BEFORE_OBJECT_RE = re.compile(r"(?:до|перед|de|del|da|do|das|dos|que)(?!\w)", re.IGNORECASE)
+_CLOCK_AT_END_RE = re.compile(
+    r"(?:\d{1,2}[:.]\d{2}(?:\s*[ap]\.?m\.?)?"
+    r"|\d{1,2}\s*(?:[ap]\.?m\.?|утра|дня|вечера|ночи|час(?:а|ов)?|h)"
+    r"|(?<!\w)(?:в|во|at|a\s+las?|às|as)\s+\d{1,2})"
+    r"(?:\s+(?:сегодня|завтра|послезавтра|today|tomorrow|hoy|mañana|hoje|amanhã|"
+    r"(?:(?:в|во|on|el|na|no)\s+)?(?:" + _WEEKDAY_ALT + r")))?[\s,;.\-—–]*$",
+    re.IGNORECASE,
+)
 _MONTH_EVERY = r"(?:каждого\s+месяца|каждый\s+месяц|ежемесячно|every\s+month|of\s+every\s+month|monthly|de\s+cada\s+mes|cada\s+mes|todo\s+m[eê]s|de\s+cada\s+m[eê]s|mensalmente)"
 _MONTHDAY = r"(\d{1,2})(?:-?(?:го|е|st|nd|rd|th|º|°))?(?:\s+(?:числа|число))?"
 _MONTHLY_RE = re.compile(
@@ -353,6 +405,82 @@ def _weekday_codes(listing: str) -> list[str]:
     return [c for c in _WEEKDAY_ORDER if c in codes]
 
 
+def _is_advance_notice(text: str, m: re.Match) -> bool:
+    """Whether an offset phrase asks for advance notice, or is just part of
+    the task ("отправить отчет за 2 часа", "2 days before her birthday").
+
+    Asks for it: "напомни/remind me/avisar ..." in the phrase itself, or the
+    phrase closing the message right after the clock time ("созвон завтра в
+    15:00 за 15 мин"). Never when it says before WHAT ("за час до поезда")."""
+    tail = text[m.end():].strip()
+    if _BEFORE_OBJECT_RE.match(tail):
+        return False
+    if _NOTICE_VERB_RE.match(m.group(0)):
+        return True
+    # What may still follow: a repeat rule, "after completion", #tags, !priority.
+    tail = extract_completion_repeat(tail)[0]
+    tail = extract_recurrence(tail)[0]
+    tail = extract_tags_and_priority(_AFTER_COMPLETION_SUFFIX_RE.sub("", tail))[0]
+    if re.search(r"\w", tail):
+        return False
+    return _CLOCK_AT_END_RE.search(text[: m.start()]) is not None
+
+
+def extract_remind_before(text: str) -> tuple[str, Optional[int]]:
+    """Extract an advance-notice offset ("за 15 мин", "30m before", "15 min antes")
+    and return ``(text_without_phrase, minutes)``."""
+    for m in _REMIND_BEFORE_NUM_RE.finditer(text):
+        amount_raw, unit = (g for g in m.groups() if g is not None)
+        amount, unit = int(amount_raw), unit.lower()
+        if unit.startswith(("мин", "min")) or unit == "m":
+            minutes = amount
+        elif unit.startswith(("час", "hour", "hr", "hora")) or unit in ("ч", "h"):
+            minutes = amount * 60
+        else:
+            minutes = amount * 24 * 60
+        if 1 <= minutes <= _MAX_REMIND_BEFORE_MINUTES and _is_advance_notice(text, m):
+            return _cut(text, m), minutes
+    for m in _REMIND_BEFORE_WORD_RE.finditer(text):
+        if not _is_advance_notice(text, m):
+            continue
+        token = next(g for g in m.groups() if g is not None).lower()
+        minutes = 30 if any(k in token for k in ("полчаса", "half", "media", "meia")) else 60
+        return _cut(text, m), minutes
+    return text, None
+
+
+def _completion_has_object(text: str, m: re.Match) -> bool:
+    """Whether the phrase says after completing WHAT ("через 3 дня после
+    завершения ремонта", "3 days after finishing the course"): that is a date
+    counted from an event, not a repeat of this task."""
+    tail = text[m.end():].strip()
+    if not tail or not re.match(r"\w", tail):
+        return False
+    word = re.match(r"[\w-]+", tail).group(0).lower()
+    if re.search(r"(?:completion|done|hacerlo)$", m.group(0), re.IGNORECASE):
+        return False
+    if word in {"в", "во", "завтра", "сегодня", "at", "a", "às", "tomorrow", "mañana", "amanhã"}:
+        return False
+    # "после выполнения полить фикус": the task itself, not what was completed.
+    return not re.search(r"[а-яё](?:ть|ти|чь)(?:ся)?$", word)
+
+
+def extract_completion_repeat(text: str) -> tuple[str, Optional[str], bool]:
+    """Detect completion-based recurrence ("через 14 дней после выполнения",
+    "every 10 days after completion", etc.)."""
+    m = _AFTER_COMPLETION_INTERVAL_RE.search(text)
+    if m and not _completion_has_object(text, m):
+        groups = [g for g in m.groups() if g is not None]
+        if len(groups) == 2:
+            n = int(groups[0])
+            unit = groups[1]
+            freq = next(f for pattern, f in _UNIT_FREQ if re.fullmatch(pattern, unit, re.IGNORECASE))
+            if 1 <= n <= 365:
+                rrule = f"FREQ={freq}" + (f";INTERVAL={n}" if n > 1 else "")
+                return _cut(text, m), rrule, True
+    return text, None, False
+
+
 def extract_recurrence(text: str) -> tuple[str, Optional[str]]:
     """Return (text with the recurrence phrase cut out, RRULE or None).
 
@@ -393,6 +521,112 @@ def extract_recurrence(text: str) -> tuple[str, Optional[str]]:
         if m:
             return _cut(text, m), candidate_rrule
     return text, None
+
+
+# A part of the day named next to (or away from) a clock time: "завтра утром в 8",
+# "tonight at 9", "every evening at 9". Read separately, the two gave two different
+# times: the part's default hour won and the real one was glued into the task text.
+# One pattern per part, in the four languages; what a match becomes is decided below.
+_EN_DAY = r"tomorrow|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?"
+_DAY_PART_RES: dict[str, re.Pattern[str]] = {
+    part: re.compile(rf"(?<![^\W\d_])(?:{pattern})(?![^\W\d_])", re.IGNORECASE)
+    for part, pattern in {
+        "morning": (
+            rf"утром|(?:in\s+the|(?P<today>this)|(?P<every>every)|(?P<day>{_EN_DAY}))\s+morning"
+            r"|(?:por|en)\s+la\s+mañana|(?P<today2>esta)\s+mañana|(?:pela|de)\s+manhã"
+            r"|(?P<every2>каждое\s+утро|cada\s+mañana|toda\s+manhã)"
+        ),
+        "afternoon": (
+            rf"дн[её]м|(?:in\s+the|(?P<today>this)|(?P<every>every)|(?P<day>{_EN_DAY}))\s+afternoon"
+            r"|(?:por|en)\s+la\s+tarde|(?P<today2>esta)\s+tarde|(?:à|de)\s+tarde"
+            r"|(?P<every2>cada\s+tarde|toda\s+tarde)"
+        ),
+        "evening": (
+            rf"вечером|(?:in\s+the|(?P<today>this)|(?P<every>every)|(?P<day>{_EN_DAY}))\s+(?:evening|night)"
+            r"|(?P<today3>tonight)|at\s+night"
+            r"|(?:por|en)\s+la\s+noche|(?P<today2>esta)\s+(?:noche|noite)|(?:à|de)\s+noite"
+            r"|(?P<every2>каждый\s+вечер|cada\s+noche|toda\s+noite)"
+        ),
+        "night": r"ночью",
+    }.items()
+}
+_DAY_PART_DEFAULT_HOUR = {"morning": 9, "afternoon": 14, "evening": 19}
+# A clock time without its own "pm"/"вечера": those are unambiguous already.
+_BARE_CLOCK_RE = re.compile(
+    r"(?<![^\W\d_])(?:в|at|a\s+las?|às|as)\s+(\d{1,2})(?:[:.](\d{2}))?(?![\d.,:/]*\d)"
+    r"(?:\s+(?:час(?:а|ов)?|o['’]?clock|horas?)(?![^\W\d_]))?"
+    r"(?!\s*(?:[ap]\.?\s?m\b|утра|дня|вечера|ночи|мин|(?:de\s+la|da)\s+(?:mañana|manhã|tarde|noche|noite)))",
+    re.IGNORECASE,
+)
+
+
+def _hour_in_part(hour: int, part: str) -> int:
+    if part == "morning" or hour > 12:
+        return hour
+    if part == "night":  # "ночью в 2" is 02:00, "ночью в 11" is 23:00
+        return hour + 12 if 9 <= hour < 12 else hour % 12
+    if hour == 12:
+        return 12 if part == "afternoon" else 0
+    return hour + 12
+
+
+def merge_day_part(text: str) -> str:
+    """Fold a part of the day into the clock time it belongs to.
+
+    "завтра утром в 8" → "завтра в 8:00", "call mom tonight at 9" → "call mom
+    today at 21:00". Without a clock time only the English phrases and "this
+    evening" in the other languages get the part's usual hour here; the rest is
+    left to _NORMALIZATIONS. Text with several parts or several clock times is
+    returned as is: it is not clear which belongs to which."""
+    parts = [(part, m) for part, pattern in _DAY_PART_RES.items() for m in pattern.finditer(text)]
+    if len(parts) != 1:
+        return text
+    part, m = parts[0]
+    named = {k: v for k, v in m.groupdict().items() if v}
+    clocks = list(_BARE_CLOCK_RE.finditer(text))
+    phrase = m.group(0)
+    if re.search(r"[а-яё]", phrase, re.IGNORECASE):
+        today, every, at = "сегодня", "каждый день", "в"
+    elif re.search(r"\b(?:morning|afternoon|evening|night|tonight)\b", phrase, re.IGNORECASE):
+        today, every, at = "today", "every day", "at"
+    elif re.search(r"manhã|noite|\bà\b|\b(?:toda|de)\s+tarde", phrase, re.IGNORECASE):
+        today, every, at = "hoje", "todo dia", "às"
+    else:
+        today, every, at = "hoy", "todos los días", "a las"
+    if any(k.startswith("every") for k in named):
+        keep = every
+    elif "day" in named:
+        keep = named["day"]
+    elif any(k.startswith("today") for k in named):
+        keep = today
+    else:
+        keep = ""
+
+    if len(clocks) == 1:
+        clock = clocks[0]
+        between = text[min(m.end(), clock.end()): max(m.start(), clock.start())]
+        if between.strip(" ,") and text[: clock.start()].strip() and text[clock.end():].strip(" .!"):
+            return text  # "купить утром хлеб в 2 магазинах": a number in the task, not a time
+        hour, minute = int(clock.group(1)), clock.group(2) or "00"
+        if hour > 23 or int(minute) > 59:
+            return text
+        when = f"{at} {_hour_in_part(hour, part)}:{minute}"
+        edits = sorted([(m.start(), m.end(), keep), (clock.start(), clock.end(), when)], reverse=True)
+    elif re.search(r"\d\s*[ap]\.?m\b", text, re.IGNORECASE):  # "at 9pm tonight"
+        edits = [(m.start(), m.end(), keep)]
+    else:
+        if clocks or part not in _DAY_PART_DEFAULT_HOUR or not (at == "at" or keep == today) or _OWN_TIME_RE.search(text):
+            return text
+        edits = [(m.start(), m.end(), f"{keep} {at} {_DAY_PART_DEFAULT_HOUR[part]}:00")]
+    for start, end, value in edits:
+        text = f"{text[:start]} {value} {text[end:]}"
+    return " ".join(text.split())
+
+
+# A time the text already states in another shape ("18:30 this evening", "in 2 hours").
+_OWN_TIME_RE = re.compile(
+    r"\d{1,2}[:.]\d{2}|(?<![^\W\d_])(?:in|en|em|через)\s+(?:an?|una?|uma|\d+)\s", re.IGNORECASE
+)
 
 
 def _cut(text: str, match: re.Match) -> str:
@@ -461,6 +695,8 @@ class ParsedInput:
     parse_source: str = "none"
     rrule_string: Optional[str] = None
     date_only: bool = False
+    repeat_after_completion: bool = False
+    remind_before_minutes: Optional[int] = None
 
 
 # ---------------------------------------------------------------------------
@@ -652,7 +888,16 @@ class InputParser:
         tz_obj = resolve_timezone(timezone)
         now_local = datetime.now(tz_obj)
 
-        core_text, rrule_string = extract_recurrence(text)
+        core_text, remind_before_minutes = extract_remind_before(text)
+        core_text = merge_day_part(core_text)
+        core_text, rrule_string, repeat_after_completion = extract_completion_repeat(core_text)
+        if rrule_string is None:
+            core_text, rrule_string = extract_recurrence(core_text)
+            if rrule_string is not None:
+                suffix_match = _AFTER_COMPLETION_SUFFIX_RE.search(core_text)
+                if suffix_match and not _completion_has_object(core_text, suffix_match):
+                    core_text = _cut(core_text, suffix_match)
+                    repeat_after_completion = True
         numeric = extract_numeric_date(core_text, language, now_local.date())
         if numeric is not None:
             numeric_date, match = numeric
@@ -687,6 +932,8 @@ class InputParser:
             parse_source = "numeric_date"
 
         clean_text = _LEADING_REMINDER_VERB_RE.sub("", core.clean_text).strip()
+        # Commas that held the cut-out time phrases ("call mom , , buy milk ,").
+        clean_text = re.sub(r"\s*,(?:\s*,)*(?=\s|$)", ",", clean_text).strip(" ,;")
         if rrule_string is None and parsed_datetime is not None and _LEFTOVER_RECURRENCE_RE.search(clean_text):
             # A repeat the rules above can't model ("каждый раз", "every
             # other Friday") — ask instead of saving a one-off silently.
@@ -699,6 +946,8 @@ class InputParser:
             parse_source=parse_source,
             rrule_string=rrule_string,
             date_only=date_only,
+            repeat_after_completion=repeat_after_completion,
+            remind_before_minutes=remind_before_minutes,
         )
 
     def _parse_around_durations(self, text: str, timezone: str) -> ParsedInput:

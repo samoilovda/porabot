@@ -21,6 +21,7 @@ from bot.database.models import User
 from bot.handlers.reminders_shared import (
     _RRULE_WEEKDAY_CODES,
     _apply_repeat_change,
+    _format_remind_before_label,
     _message_task_key,
     _parse_id_suffix,
     _parse_rrule_parts,
@@ -34,14 +35,17 @@ from bot.handlers.reminders_shared import (
 )
 from bot.keyboards.inline import (
     get_edit_keyboard,
+    get_pre_reminder_keyboard,
     get_repeat_builder_keyboard,
     get_repeat_end_keyboard,
     get_repeat_weekday_keyboard,
     get_undo_delete_keyboard,
 )
-from bot.services.scheduler import SchedulerService
+from bot.services.completion_cycle import remaining_count, with_count
+from bot.services.scheduler import SchedulerService, sync_pre_reminder
 from bot.states.reminder import ReminderWizard
 from bot.utils.markdown import escape_markdown
+from bot.utils.time_ext import occurrences_before
 from bot.utils.timezone import resolve_timezone
 
 router = Router(name="reminders_repeat")
@@ -221,7 +225,12 @@ async def state_rrb_interval(
     end_label = _rrule_end_label(reminder.rrule_string, l10n)
     await message.answer(
         l10n.get("repeat_saved", "✅ Repeat updated."),
-        reply_markup=get_repeat_builder_keyboard(reminder.id, l10n, end_label),
+        reply_markup=get_repeat_builder_keyboard(
+            reminder.id,
+            l10n,
+            end_label,
+            repeat_after_completion=bool(getattr(reminder, "repeat_after_completion", False)),
+        ),
     )
 
 
@@ -264,7 +273,12 @@ async def state_rrb_monthday(
     end_label = _rrule_end_label(reminder.rrule_string, l10n)
     await message.answer(
         l10n.get("repeat_saved", "✅ Repeat updated."),
-        reply_markup=get_repeat_builder_keyboard(reminder.id, l10n, end_label),
+        reply_markup=get_repeat_builder_keyboard(
+            reminder.id,
+            l10n,
+            end_label,
+            repeat_after_completion=bool(getattr(reminder, "repeat_after_completion", False)),
+        ),
     )
 
 
@@ -403,7 +417,12 @@ async def state_rrb_end_count(
     end_label = _rrule_end_label(reminder.rrule_string, l10n)
     await message.answer(
         l10n.get("repeat_saved", "✅ Repeat updated."),
-        reply_markup=get_repeat_builder_keyboard(reminder.id, l10n, end_label),
+        reply_markup=get_repeat_builder_keyboard(
+            reminder.id,
+            l10n,
+            end_label,
+            repeat_after_completion=bool(getattr(reminder, "repeat_after_completion", False)),
+        ),
     )
 
 
@@ -468,8 +487,115 @@ async def state_rrb_end_until(
     end_label = _rrule_end_label(reminder.rrule_string, l10n)
     await message.answer(
         l10n.get("repeat_saved", "✅ Repeat updated."),
-        reply_markup=get_repeat_builder_keyboard(reminder.id, l10n, end_label),
+        reply_markup=get_repeat_builder_keyboard(
+            reminder.id,
+            l10n,
+            end_label,
+            repeat_after_completion=bool(getattr(reminder, "repeat_after_completion", False)),
+        ),
     )
+
+
+@router.callback_query(F.data.startswith("rrb_mode_"))
+async def callback_rrb_toggle_mode(
+    callback: CallbackQuery, reminder_dao: ReminderDAO, user: User, l10n: dict[str, Any],
+    scheduler_service: SchedulerService | None = None,
+) -> None:
+    reminder = await _get_owned_or_alert(callback, reminder_dao, user, l10n, "rrb_mode_")
+    if not reminder:
+        return
+    if not reminder.is_recurring or not reminder.rrule_string:
+        await callback.answer(
+            l10n.get("repeat_mode_needs_rule", "Pick a repeat interval first."),
+            show_alert=True,
+        )
+        return
+    turned_on = not bool(getattr(reminder, "repeat_after_completion", False))
+    if turned_on:
+        # From here on the series is counted from the occurrence it stands on
+        # and COUNT= holds what is left of it (see completion_cycle.close_cycle).
+        count = remaining_count(reminder.rrule_string)
+        if count is not None:
+            passed = occurrences_before(
+                reminder.rrule_string,
+                reminder.rrule_dtstart or reminder.execution_time,
+                user.timezone,
+                reminder.execution_time,
+            )
+            reminder.rrule_string = with_count(reminder.rrule_string, max(1, count - passed))
+        reminder.rrule_dtstart = reminder.execution_time
+    reminder.repeat_after_completion = turned_on
+    try:
+        if not turned_on and scheduler_service is not None:
+            # Back to the calendar: an occurrence left overdue has no job, and
+            # a calendar series does not wait for an answer.
+            _reschedule_current_execution(reminder, user, scheduler_service)
+        await reminder_dao.session.commit()
+    except Exception as e:
+        logger.error("Failed to commit repeat mode toggle for reminder %s: %s", reminder.id, e, exc_info=True)
+        await reminder_dao.session.rollback()
+        await callback.answer(l10n.get("schedule_error", "❌ Failed to schedule. Please try again."), show_alert=True)
+        return
+    await _render_repeat_builder(callback.message, reminder, l10n)
+    await callback.answer(l10n.get("repeat_saved", "✅ Repeat updated."))
+
+
+@router.callback_query(F.data.startswith("edit_pre_menu_"))
+async def callback_edit_pre_menu(
+    callback: CallbackQuery, reminder_dao: ReminderDAO, user: User, l10n: dict[str, Any]
+) -> None:
+    _reset_auto_delete(callback.message)
+    reminder = await _get_owned_or_alert(callback, reminder_dao, user, l10n, "edit_pre_menu_")
+    if not reminder:
+        return
+    current_label = _format_remind_before_label(getattr(reminder, "remind_before_minutes", None), l10n)
+    title = l10n.get("pre_reminder_menu_title", "⏳ Advance notice before the reminder:")
+    await callback.message.edit_text(
+        f"{title}\n`{escape_markdown(current_label)}`",
+        reply_markup=get_pre_reminder_keyboard(reminder.id, l10n, getattr(reminder, "remind_before_minutes", None)),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("pre_set_"))
+async def callback_pre_set(
+    callback: CallbackQuery,
+    reminder_dao: ReminderDAO,
+    scheduler_service: SchedulerService,
+    user: User,
+    l10n: dict[str, Any],
+) -> None:
+    payload = callback.data[len("pre_set_"):]
+    parts = payload.split("_")
+    try:
+        reminder_id = int(parts[0])
+        minutes = int(parts[1])
+    except (IndexError, ValueError):
+        return await callback.answer(l10n["invalid_action"], show_alert=True)
+    if minutes < 0 or minutes > 7 * 24 * 60:
+        return await callback.answer(l10n["invalid_action"], show_alert=True)
+
+    reminder = await reminder_dao.get_owned(reminder_id, user.id)
+    if not reminder:
+        return await callback.answer(l10n["item_not_found"], show_alert=True)
+
+    reminder.remind_before_minutes = minutes if minutes > 0 else None
+    reminder.pre_reminded_for_time = None
+    try:
+        await reminder_dao.session.commit()
+    except Exception as e:
+        logger.error("Failed to commit pre-reminder setting for %s: %s", reminder.id, e, exc_info=True)
+        await reminder_dao.session.rollback()
+        return await callback.answer(l10n.get("schedule_error", "❌ Failed to schedule. Please try again."), show_alert=True)
+
+    sync_pre_reminder(scheduler_service, reminder)
+    current_label = _format_remind_before_label(reminder.remind_before_minutes, l10n)
+    title = l10n.get("pre_reminder_menu_title", "⏳ Advance notice before the reminder:")
+    await callback.message.edit_text(
+        f"{title}\n`{escape_markdown(current_label)}`",
+        reply_markup=get_pre_reminder_keyboard(reminder.id, l10n, reminder.remind_before_minutes),
+    )
+    await callback.answer(l10n.get("pre_reminder_saved", "✅ Advance notice updated."))
 
 
 @router.callback_query(F.data.startswith("rrb_back_"))
@@ -488,6 +614,7 @@ async def callback_rrb_back(
             reminder.is_nagging,
             reminder.nagging_max_repeats,
             _rrule_text(reminder, l10n),
+            remind_before_label=_format_remind_before_label(getattr(reminder, "remind_before_minutes", None), l10n),
         ),
     )
     await callback.answer()
@@ -552,6 +679,7 @@ async def callback_edit_nagging(
             reminder.is_nagging,
             reminder.nagging_max_repeats,
             _rrule_text(reminder, l10n),
+            remind_before_label=_format_remind_before_label(getattr(reminder, "remind_before_minutes", None), l10n),
         )
     )
     await callback.answer()

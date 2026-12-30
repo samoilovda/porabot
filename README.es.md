@@ -2,7 +2,9 @@
 
 Un bot personal de Telegram para programar recordatorios y realizar seguimiento de hábitos. La característica principal: crea una tarea con una sola frase en **ruso, inglés, español o portugués** — sin asistente, sin menú; el bot interpreta cuándo.
 
-> **TODO (propietario):** añadir GIF de creación de tarea con frase, completar un hábito e informe semanal.
+<img src="docs/demo.gif" width="440" alt="Un chat con el bot: tareas creadas con una sola frase en inglés y ruso; después llega un recordatorio y se marca como hecho">
+
+*Las respuestas son del propio bot, grabadas por [`scripts/demo`](scripts/demo) con un sustituto del servidor de Telegram; la ventana del chat está dibujada para el README y la espera está recortada.*
 
 También disponible en: [English](README.md) · [Русский](README.ru.md)
 
@@ -30,7 +32,10 @@ Repeticiones reconocidas: cada día / mañana / noche, días laborables, fines d
 
 ### Recordatorios
 
-- **Únicos y recurrentes** — diario, semanal o cualquier patrón expresable con `RRULE`
+- **Únicos y recurrentes** — diario, semanal o cualquier patrón expresable con `RRULE`, además de **repetición tras completar** (p. ej. «cada 14 días tras completar» o desde el editor de repetición), calculando la próxima fecha desde el momento en que la marcas hecha
+- **Aviso previo** — recordatorio anticipado antes de la hora principal (p. ej. «15 min antes» o en los ajustes de la tarea: 5m / 15m / 30m / 1h / 1d); también se exporta como `VALARM` en el feed `.ics`
+- **Adjuntos multimedia y reenvío** — reenvía mensajes (con o sin texto) o envía fotos, documentos, vídeos o audio directamente para adjuntarlos al recordatorio y recibirlos de vuelta al dispararse
+- **Temporizador de foco (25 min)** — el botón `🎯 Foco 25m` en la notificación y ficha de la tarea inicia una sesión persistente, pausa el nagging mientras trabajas y al terminar ofrece «Hecho / +25 min / +15 min / Posponer»
 - **Modo nagging** — recordatorio cada 5 minutos, limitado por un máximo configurable por tarea (por defecto 3)
 - **Posponer** — 15/30 min, 1/2 horas, un día, mañana/tarde/noche o una hora propia; posponer una ocurrencia de una tarea recurrente no cancela la siguiente de la serie y se muestra como «pospuesto hasta …». El resumen matutino muestra la hora aplazada y «Hecho» en la notificación aplazada de un hábito marca su ciclo original. Un ciclo aplazado y la siguiente repetición de un hábito pueden generar avisos al mismo tiempo.
 - **Responder desde la notificación** — Telegram no permite que los bots añadan botones a la notificación del teléfono, así que puedes responder al recordatorio con texto (sirve el campo «Responder» de la notificación): `+` / `hecho` / `listo` lo marca como hecho, `+30` (o `15`, `1h`, `2h`, `posponer`) lo pospone. La respuesta se aplica al recordatorio citado o, sin cita, al último enviado en las últimas 3 horas; el bot confirma con un mensaje breve. Cualquier otro texto sigue creando una tarea.
@@ -163,3 +168,7 @@ pip install -r requirements.lock
 ## Origen
 
 Desarrollado con asistencia de IA — el propietario (psicólogo clínico) actúa como operador y diseñador de producto; el código se escribe en pareja con agentes de IA bajo la dirección del propietario.
+
+## Licencia
+
+[MIT](LICENSE)

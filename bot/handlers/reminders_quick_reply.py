@@ -36,7 +36,7 @@ from bot.database.dao.reminder import ReminderDAO
 from bot.database.models import User
 from bot.handlers.reminders_completion import callback_task_done
 from bot.handlers.reminders_snooze import callback_snooze_act
-from bot.services.scheduler import SchedulerService
+from bot.services.scheduler import TELEGRAM_CAPTION_LIMIT, SchedulerService
 from bot.utils.time_ext import format_time
 
 router = Router(name="reminders_quick_reply")
@@ -124,7 +124,7 @@ class _QuickCallback:
         self.answers.append((text, bool(show_alert)))
 
 
-def _stand_in_notification(message: Message, user: User, done_data: str, text: str) -> Message:
+def _stand_in_notification(message: Message, user: User, done_data: str, text: str, *, has_media: bool) -> Message:
     """The stored last notification, rebuilt just enough for the button
     handlers to edit it in place (by chat + message id) and read its cycle
     from its Done button."""
@@ -133,7 +133,9 @@ def _stand_in_notification(message: Message, user: User, done_data: str, text: s
         message_id=int(user.last_reminder_message_id),
         date=sent_at.replace(tzinfo=timezone.utc),
         chat=Chat(id=message.chat.id, type="private"),
-        text=text,
+        # Same choice as SchedulerService._send_telegram_message: an attachment
+        # carries the text as its caption unless it is too long for one.
+        **{"caption" if has_media and len(text) <= TELEGRAM_CAPTION_LIMIT else "text": text},
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[[InlineKeyboardButton(text="✅", callback_data=done_data)]]
         ),
@@ -208,7 +210,8 @@ async def handle_quick_reply(
 
     if from_stored:
         target = _stand_in_notification(
-            message, user, done_data, f"{l10n['reminder_prefix']}{reminder.reminder_text}"
+            message, user, done_data, f"{l10n['reminder_prefix']}{reminder.reminder_text}",
+            has_media=bool(getattr(reminder, "media_file_id", None)),
         )
     else:
         target = replied

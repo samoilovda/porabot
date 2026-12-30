@@ -41,6 +41,7 @@ composition of six files rather than one.
 from aiogram import Router
 
 import bot.handlers.reminders_completion as reminders_completion
+import bot.handlers.reminders_focus as reminders_focus
 import bot.handlers.reminders_listing as reminders_listing
 import bot.handlers.reminders_quick_reply as reminders_quick_reply
 import bot.handlers.reminders_repeat as reminders_repeat
@@ -61,6 +62,12 @@ from bot.handlers.reminders_completion import (  # noqa: E402
     callback_wrapup_selected,
     callback_wrapup_task_label,
     state_done_note,
+)
+
+# --- reminders_focus ---
+from bot.handlers.reminders_focus import (  # noqa: E402
+    callback_focus_cancel,
+    callback_focus_start,
 )
 
 # --- reminders_listing ---
@@ -84,7 +91,9 @@ from bot.handlers.reminders_listing import (  # noqa: E402
 from bot.handlers.reminders_repeat import (  # noqa: E402
     callback_edit_delete,
     callback_edit_nagging,
+    callback_edit_pre_menu,
     callback_edit_repeat_menu,
+    callback_pre_set,
     callback_rrb_back,
     callback_rrb_customdays_open,
     callback_rrb_daily,
@@ -97,6 +106,7 @@ from bot.handlers.reminders_repeat import (  # noqa: E402
     callback_rrb_monthly_prompt,
     callback_rrb_none,
     callback_rrb_open,
+    callback_rrb_toggle_mode,
     callback_rrb_toggle_weekday,
     callback_rrb_weekday_done,
     callback_rrb_weekdays,
@@ -146,6 +156,7 @@ from bot.handlers.reminders_wizard import (  # noqa: E402
     callback_parse_confirm_yes,
     callback_time_selected,
     handle_forwarded_task,
+    handle_media_task,
     handle_task_text,
     parser,
     state_choosing_time_text_input,
@@ -183,6 +194,7 @@ else:
     router.include_router(reminders_repeat.router)
     router.include_router(reminders_listing.router)
     router.include_router(reminders_completion.router)
+    router.include_router(reminders_focus.router)
     router.include_router(reminders_snooze.router)
     reminders_shared._composed_reminders_router = router
 
@@ -213,13 +225,17 @@ __all__ = [
     "callback_edit_delete",
     "callback_edit_edit",
     "callback_edit_nagging",
+    "callback_edit_pre_menu",
     "callback_edit_repeat_menu",
     "callback_edit_set_nag_limit",
+    "callback_focus_cancel",
+    "callback_focus_start",
     "callback_noop",
     "callback_not_relevant",
     "callback_parse_confirm_cancel",
     "callback_parse_confirm_pick_time",
     "callback_parse_confirm_yes",
+    "callback_pre_set",
     "callback_recovery_done_all",
     "callback_recovery_snooze_all",
     "callback_rrb_back",
@@ -234,6 +250,7 @@ __all__ = [
     "callback_rrb_monthly_prompt",
     "callback_rrb_none",
     "callback_rrb_open",
+    "callback_rrb_toggle_mode",
     "callback_rrb_toggle_weekday",
     "callback_rrb_weekday_done",
     "callback_rrb_weekdays",
@@ -253,6 +270,7 @@ __all__ = [
     "callback_wrapup_task_label",
     "cmd_find",
     "handle_forwarded_task",
+    "handle_media_task",
     "handle_non_text_message",
     "handle_task_text",
     "handle_unknown_command",

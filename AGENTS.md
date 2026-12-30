@@ -18,15 +18,14 @@ Telegram bot (aiogram 3, SQLite, APScheduler): reminders and habits, tasks creat
 - `bot/utils/` — time, timezone, markdown, pagination, tags helpers.
 - `bot/webapp/` — Telegram Mini App static frontend (`index.html`, `app.js`, `style.css`); see `bot/webapp/AGENTS.md`.
 - `tests/` — pytest (`services/`, `keyboards/`, `utils/`); `tests/frontend/` — Node tests for the Mini App.
-- `scripts/` — `backup.sh`, `verify_backup.sh`, `scan_secrets.py`. `docs/` — audits and plans.
+- `scripts/` — `backup.sh`, `verify_backup.sh`, `scan_secrets.py`; `demo/` runs the whole bot against a stand-in Telegram server (`fake_telegram.py`, also handy for checking a change end to end) and makes the README GIF. `docs/` — audits and plans.
 
 ## Documents
 Current:
 - `DEPLOYMENT.md` — server env, backups, optional web server/Mini App, healthcheck. Its "Update Bot After Code Changes" section is superseded by `deploy/README.md`.
 - `README.md` — product features and architecture notes (English; `README.ru.md`, `README.es.md` are translations).
-- `running_guide.md` — local install, incl. the Debian `docopt` workaround (Russian; its `cd` path is the author's, ignore it).
 
-Descriptive snapshots, may be stale: `BOT_OVERVIEW.md` (dated 2026-07-16), `ROADMAP.md` (marked outdated in its header).
+Descriptive snapshots, stale: `docs/archive/` (`BOT_OVERVIEW.md` of 2026-07-16, `ROADMAP.md`).
 
 Historical — do not read unless the task names them: `docs/audits/*` (dated audits, `REWORK_PLAN_*`), `docs/plans/*` (executed plans), `docs/reviews/*` (dated reviews).
 
@@ -34,10 +33,10 @@ Precedence when sources disagree: code and tests > `deploy/README.md` > `DEPLOYM
 
 ## Commands
 Python 3.11 (CI and Dockerfile); other versions are not guaranteed.
-- Setup (per checkout or worktree): `uv venv --python 3.11 .venv && uv pip install --python .venv/bin/python "setuptools<81" wheel && uv pip install --python .venv/bin/python -r requirements.lock pytest pytest-asyncio ruff`. The `setuptools<81` pin is mandatory (natasha → pymorphy2 needs `pkg_resources`). If `docopt` fails to build on Debian/Ubuntu system Python, see `running_guide.md`.
+- Setup (per checkout or worktree): `uv venv --python 3.11 .venv && uv pip install --python .venv/bin/python "setuptools<81" wheel && uv pip install --python .venv/bin/python -r requirements.lock pytest pytest-asyncio ruff`. The `setuptools<81` pin is mandatory (natasha → pymorphy2 needs `pkg_resources`). If `docopt` fails to build on Debian/Ubuntu system Python, see "Local run" in `README.md`.
 - Tests: `.venv/bin/python -m pytest -q` (`conftest.py` sets a dummy `BOT_TOKEN` and in-memory DB).
 - Lint: `.venv/bin/ruff check .` (no Python formatter).
-- Secrets scan: `python3 scripts/scan_secrets.py --no-history`. It needs a `.git` directory, so it stops with an error in a worktree; CI runs it on the PR.
+- Secrets scan: `python3 scripts/scan_secrets.py --no-history`.
 - Mini App: `npm ci && npm test`. Needs Chrome/Chromium: `CHROMIUM_PATH`, else `/usr/bin/chromium` or `/usr/bin/google-chrome`. macOS: `CHROMIUM_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm test`.
 - Before a PR run all four; CI runs the same.
 - Run locally: `.venv/bin/python -m bot` with `.env` per `.env.example`, using a separate test bot token from @BotFather and your own `ADMIN_ID`, never the production token. Not run: no test token available. It writes `porabot.db`, `jobs.sqlite`, `heartbeat` to the CWD.
@@ -55,7 +54,7 @@ Python 3.11 (CI and Dockerfile); other versions are not guaranteed.
 - No Alembic. Schema changes go in `bot/database/models.py`; `init_db` runs `create_all` plus `_add_column_if_missing`/`_add_index_if_missing` for every model column at each startup. A new column must be nullable or have a server default (SQLite rejects `ADD COLUMN NOT NULL` without a default, and the failed ALTER aborts startup). Data backfills go through `_run_once` in `engine.py`. Cover them in `tests/services/test_engine_soft_migrations.py`-style tests. Renames, drops and type changes are NOT handled automatically: ask first.
 - i18n: every user-visible string lives in `bot/lexicon/`. Add each key to all four of `en.py`, `ru.py`, `es.py`, `pt.py` in the same change; `tests/services/test_l10n_key_coverage.py` requires every `en` key in the others. Code indexes `l10n["key"]` directly, so a missing key is a runtime `KeyError`. Unknown or missing user language falls back to `ru` (`DEFAULT_LANG`).
 - Mini App strings are separate from the lexicon (see `bot/webapp/AGENTS.md`).
-- User-visible behaviour change: update lexicons and the feature list in `README.md`. No CHANGELOG exists. Keep `README.ru.md` / `README.es.md` consistent with `README.md` when you touch a shared section.
+- User-visible behaviour change: update lexicons and the feature list in `README.md`. No CHANGELOG file: versions are tags with notes in GitHub Releases (since 1.0.0). Keep `README.ru.md` / `README.es.md` consistent with `README.md` when you touch a shared section.
 - Keep DB access in `bot/database/dao/`; keep `bot/__main__.py` free of business logic.
 - Do not add dependencies without updating both `requirements.txt` and the pinned `requirements.lock` (the Dockerfile installs the lock).
 

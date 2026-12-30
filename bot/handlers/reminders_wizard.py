@@ -8,6 +8,7 @@ docstring for the full module family and why).
 import logging
 import re
 import secrets
+from collections import OrderedDict
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,7 @@ from bot.database.models import User
 from bot.handlers.reminders_shared import (
     _MAX_INPUT,
     _MENU_TEXTS,
+    _extract_media,
     _handle_parsed_result,
     _parse_id_suffix,
     _reset_auto_delete,
@@ -56,16 +58,65 @@ logger = logging.getLogger(__name__)
 # bot/handlers/menu.py (registered on an earlier router) so they can't be
 # swallowed by another router's stateful FSM handlers.
 
+# Telegram delivers an album as separate messages, a reminder holds one
+# attachment. (chat id, media_group_id) -> the first item had a caption /
+# the user has been told that only one item is kept. Lives in memory: the
+# items of one album arrive within seconds.
+_albums: OrderedDict[tuple[int, str], dict[str, bool]] = OrderedDict()
+_MAX_ALBUMS = 200
+
+
+def _album_key(message: Any) -> tuple[int, str] | None:
+    group_id = getattr(message, "media_group_id", None)
+    return (message.chat.id, group_id) if group_id else None
+
+
+def _remember_album(message: Any) -> None:
+    key = _album_key(message)
+    if key is None:
+        return
+    known = _albums.setdefault(key, {"caption": False, "told": False})
+    known["caption"] = known["caption"] or bool((message.caption or "").strip())
+    while len(_albums) > _MAX_ALBUMS:
+        _albums.popitem(last=False)
+
+
+async def _is_album_tail(message: Message) -> bool:
+    return _album_key(message) in _albums
+
+
+# Registered first and for any state: the first item has usually moved the
+# dialog on to picking a time already.
+@router.message(F.media_group_id, _is_album_tail)
+async def handle_album_tail(
+    message: Message, state: FSMContext, user: User, l10n: dict[str, Any],
+    reminder_dao: ReminderDAO, scheduler_service: SchedulerService,
+) -> None:
+    known = _albums[_album_key(message)]
+    if not known["caption"] and (message.caption or "").strip():
+        # The album's phrase sits on a later item: that one is the task, the
+        # "when?" asked about the first item is dropped.
+        await state.clear()
+        handler = handle_forwarded_task if message.forward_origin else handle_media_task
+        await handler(message, state, user, l10n, reminder_dao, scheduler_service)
+    if not known["told"]:
+        known["told"] = True
+        await message.answer(l10n["media_album_one_only"], parse_mode=None)
+
+
 @router.message(StateFilter(None), F.forward_origin)
 async def handle_forwarded_task(
     message: Message, state: FSMContext, user: User, l10n: dict[str, Any],
     reminder_dao: ReminderDAO, scheduler_service: SchedulerService,
 ) -> None:
-    """Extract text from a forwarded message and route it through the wizard."""
+    """Extract text and/or supported media from a forwarded message and route
+    it through the wizard."""
+    _remember_album(message)
     text = message.text or message.caption
-    if not text:
-        # A forwarded photo/video/voice with no caption used to get
-        # silently dropped here — no error, no hint, nothing.
+    media_file_id, media_type, media_label = _extract_media(message, l10n)
+    if not text and not media_file_id:
+        # An unsupported forwarded payload (e.g. sticker/location/empty mock)
+        # with no caption still gets an explicit hint rather than silence.
         await message.answer(l10n.get("text_only_hint", "📝 I can only understand text right now. Send your reminder as a text message."))
         return
 
@@ -88,32 +139,46 @@ async def handle_forwarded_task(
     else:
         prefix = ""
 
-    full_text = f"{prefix}{text}".strip()
-
-    if len(full_text) > _MAX_INPUT:
-        await message.answer(l10n.get("text_too_long", "❌ Text too long.").format(length=len(full_text), max_length=_MAX_INPUT))
-        return
-
-    try:
-        result = await parser.parse(full_text, user.timezone, getattr(user, "language", None))
-    except ValueError as ve:
-        await message.answer(user_message(ve, l10n))
-        return
-    except OperationalError as e:
-        logger.error("DB locked parsing forwarded text for user %s: %s", user.id, e)
-        await message.answer(l10n.get("db_busy", "⏳ The database is busy — please try again in a few seconds."))
-        return
-    except Exception as e:
-        logger.error(
-            "Parser raised %s on forwarded text for user %s (input_len=%d)",
-            type(e).__name__, user.id, len(full_text), exc_info=True,
+    if not text:
+        fallback_text = f"{prefix}{media_label}".strip()
+        result = SimpleNamespace(
+            clean_text=fallback_text,
+            parsed_datetime=None,
+            confidence=0.0,
+            parse_source="media",
+            rrule_string=None,
+            date_only=False,
         )
-        await message.answer(l10n.get("parse_error", "Error parsing text"))
-        await state.clear()
-        return
+    else:
+        full_text = f"{prefix}{text}".strip()
+
+        if len(full_text) > _MAX_INPUT:
+            await message.answer(l10n.get("text_too_long", "❌ Text too long.").format(length=len(full_text), max_length=_MAX_INPUT))
+            return
+
+        try:
+            result = await parser.parse(full_text, user.timezone, getattr(user, "language", None))
+        except ValueError as ve:
+            await message.answer(user_message(ve, l10n))
+            return
+        except OperationalError as e:
+            logger.error("DB locked parsing forwarded text for user %s: %s", user.id, e)
+            await message.answer(l10n.get("db_busy", "⏳ The database is busy — please try again in a few seconds."))
+            return
+        except Exception as e:
+            logger.error(
+                "Parser raised %s on forwarded text for user %s (input_len=%d)",
+                type(e).__name__, user.id, len(full_text), exc_info=True,
+            )
+            await message.answer(l10n.get("parse_error", "Error parsing text"))
+            await state.clear()
+            return
 
     try:
-        await _handle_parsed_result(message, state, user, l10n, result, reminder_dao, scheduler_service)
+        await _handle_parsed_result(
+            message, state, user, l10n, result, reminder_dao, scheduler_service,
+            media_file_id=media_file_id, media_type=media_type,
+        )
     except ValueError as ve:
         await message.answer(user_message(ve, l10n))
     except OperationalError as e:
@@ -128,6 +193,74 @@ async def handle_forwarded_task(
         await state.clear()
 
 
+@router.message(ReminderWizard.entering_text, F.photo | F.document | F.video | F.audio)
+@router.message(StateFilter(None), F.photo | F.document | F.video | F.audio)
+async def handle_media_task(
+    message: Message, state: FSMContext, user: User, l10n: dict[str, Any],
+    reminder_dao: ReminderDAO, scheduler_service: SchedulerService,
+) -> None:
+    """Create a reminder from a direct photo/document/video/audio message.
+
+    If a caption is present, parse it just like a text reminder; otherwise use
+    a short attachment label and open the time-selection keyboard directly.
+    """
+    _remember_album(message)
+    media_file_id, media_type, media_label = _extract_media(message, l10n)
+    if not media_file_id:
+        await message.answer(l10n.get("text_only_hint", "📝 I can only understand text right now. Send your reminder as a text message."))
+        return
+
+    caption = (message.caption or "").strip()
+    if caption:
+        if len(caption) > _MAX_INPUT:
+            await message.answer(l10n.get("text_too_long", "❌ Text too long.").format(length=len(caption), max_length=_MAX_INPUT))
+            return
+        try:
+            result = await parser.parse(caption, user.timezone, getattr(user, "language", None))
+        except ValueError as ve:
+            await message.answer(user_message(ve, l10n))
+            return
+        except OperationalError as e:
+            logger.error("DB locked parsing media caption for user %s: %s", user.id, e)
+            await message.answer(l10n.get("db_busy", "⏳ The database is busy — please try again in a few seconds."))
+            return
+        except Exception as e:
+            logger.error(
+                "Parser raised %s on media caption for user %s (input_len=%d)",
+                type(e).__name__, user.id, len(caption), exc_info=True,
+            )
+            await message.answer(l10n["parse_error"])
+            return
+        if not (result.clean_text or "").strip():
+            result = SimpleNamespace(**{**vars(result), "clean_text": media_label})
+    else:
+        result = SimpleNamespace(
+            clean_text=media_label,
+            parsed_datetime=None,
+            confidence=0.0,
+            parse_source="media",
+            rrule_string=None,
+            date_only=False,
+        )
+
+    try:
+        await _handle_parsed_result(
+            message, state, user, l10n, result, reminder_dao, scheduler_service,
+            media_file_id=media_file_id, media_type=media_type,
+        )
+    except ValueError as ve:
+        await message.answer(user_message(ve, l10n))
+    except OperationalError as e:
+        logger.error("DB locked handling media task for user %s: %s", user.id, e)
+        await message.answer(l10n.get("db_busy", "⏳ The database is busy — please try again in a few seconds."))
+    except Exception as e:
+        logger.error(
+            "_handle_parsed_result raised %s on media task for user %s",
+            type(e).__name__, user.id, exc_info=True,
+        )
+        await message.answer(l10n["parse_error"])
+
+
 # Every callback_data shape that names exactly one task: saved-task cards,
 # the edit keyboard, and a fired reminder's notification (done/not today/
 # not relevant/snooze — B-06: a recurring task's notification has no
@@ -135,6 +268,7 @@ async def handle_forwarded_task(
 _CARD_ID_PREFIXES = (
     "task_settings_", "del_task_", "edit_edit_", "edit_delete_",
     "done_task_", "not_today_", "not_relevant_", "snooze_show_", "snooze_act_",
+    "focus_start_", "focus_cancel_", "edit_pre_menu_",
 )
 # ux: actions that only ever appear on a task LIST, never on one task's card.
 _LIST_ONLY_UX_ACTIONS = frozenset({"done", "detail", "habitdone", "habitundo", "undone", "undelete"})

@@ -617,4 +617,47 @@ EN: dict[str, Any] = {
     'health_plural_exercises': ['exercise', 'exercises'],
     'health_plural_days': ['day', 'days'],
     'health_plural_nights': ['night', 'nights'],
+
+    # Media attachments
+    'media_label_photo': '📷 Photo',
+    'media_label_document': '📄 Document',
+    'media_label_video': '🎬 Video',
+    'media_label_audio': '🎵 Audio',
+    'media_label_voice': '🎤 Voice message',
+    'media_album_one_only': '📎 A reminder keeps only one attachment from an album; the rest are not saved.',
+    'media_attached_note': '📎 Attachment saved',
+
+    # Completion-based repeat
+    'btn_repeat_mode': '🔄 Mode: {mode}',
+    'repeat_mode_schedule': 'on schedule',
+    'repeat_mode_after_done': 'after completion',
+    'repeat_mode_needs_rule': 'Pick a repeat interval first.',
+    'repeat_after_done_preview': '🔄 Repeats after completion: {rule}',
+    'repeat_after_done_next': '🔄 Next reminder: {time}',
+
+    # Advance pre-reminders
+    'btn_pre_reminder_prefix': '⏳ Remind before: {value}',
+    'pre_reminder_menu_title': '⏳ Advance notice before the reminder:',
+    'pre_reminder_saved': '✅ Advance notice updated.',
+    'pre_reminder_preview': '⏳ Advance notice: {value}',
+    'pre_reminder_notice': '⏳ In {minutes} min ({time}):\n{text}',
+    'pre_opt_5m': '5 min',
+    'pre_opt_15m': '15 min',
+    'pre_opt_30m': '30 min',
+    'pre_opt_1h': '1 hour',
+    'pre_opt_1d': '1 day',
+    'pre_custom_minutes': '{n} min',
+    'pre_custom_hours': '{n} h',
+    'pre_custom_days': '{n} d',
+
+    # Focus timer
+    'btn_focus_25m': '🎯 Focus 25m',
+    'btn_focus_stop': '⏹ Stop timer',
+    'btn_focus_more_25m': '🎯 +25 min',
+    'btn_focus_more_15m': '☕ +15 min',
+    'focus_started': '🎯 Focus session: {minutes} min (until {end_time})\n📌 {text}',
+    'focus_started_toast': '🎯 Focus timer started',
+    'focus_cancelled': '⏹ Focus timer stopped:\n📌 {text}',
+    'focus_cancelled_toast': '⏹ Timer stopped',
+    'focus_finished': '⏰ Focus session finished ({minutes} min)!\n📌 {text}',
 }

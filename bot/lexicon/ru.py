@@ -617,4 +617,47 @@ RU: dict[str, Any] = {
     'health_plural_exercises': ['упражнение', 'упражнения', 'упражнений'],
     'health_plural_days': ['день', 'дня', 'дней'],
     'health_plural_nights': ['ночь', 'ночи', 'ночей'],
+
+    # Media attachments
+    'media_label_photo': '📷 Фото',
+    'media_label_document': '📄 Документ',
+    'media_label_video': '🎬 Видео',
+    'media_label_audio': '🎵 Аудио',
+    'media_label_voice': '🎤 Голосовое сообщение',
+    'media_album_one_only': '📎 К напоминанию прикрепляется только одно вложение из альбома, остальные не сохранены.',
+    'media_attached_note': '📎 Вложение сохранено',
+
+    # Completion-based repeat
+    'btn_repeat_mode': '🔄 Режим: {mode}',
+    'repeat_mode_schedule': 'по расписанию',
+    'repeat_mode_after_done': 'после выполнения',
+    'repeat_mode_needs_rule': 'Сначала выбери интервал повтора.',
+    'repeat_after_done_preview': '🔄 Повтор после выполнения: {rule}',
+    'repeat_after_done_next': '🔄 Следующее напоминание: {time}',
+
+    # Advance pre-reminders
+    'btn_pre_reminder_prefix': '⏳ Напомнить заранее: {value}',
+    'pre_reminder_menu_title': '⏳ Предупредить заранее до напоминания:',
+    'pre_reminder_saved': '✅ Раннее напоминание обновлено.',
+    'pre_reminder_preview': '⏳ Напомнить заранее: {value}',
+    'pre_reminder_notice': '⏳ Через {minutes} мин ({time}):\n{text}',
+    'pre_opt_5m': '5 мин',
+    'pre_opt_15m': '15 мин',
+    'pre_opt_30m': '30 мин',
+    'pre_opt_1h': '1 час',
+    'pre_opt_1d': '1 день',
+    'pre_custom_minutes': '{n} мин',
+    'pre_custom_hours': '{n} ч',
+    'pre_custom_days': '{n} д',
+
+    # Focus timer
+    'btn_focus_25m': '🎯 Фокус 25м',
+    'btn_focus_stop': '⏹ Остановить',
+    'btn_focus_more_25m': '🎯 Ещё 25 мин',
+    'btn_focus_more_15m': '☕ Ещё 15 мин',
+    'focus_started': '🎯 Фокус-сессия: {minutes} мин (до {end_time})\n📌 {text}',
+    'focus_started_toast': '🎯 Фокус-таймер запущен',
+    'focus_cancelled': '⏹ Фокус-таймер остановлен:\n📌 {text}',
+    'focus_cancelled_toast': '⏹ Таймер остановлен',
+    'focus_finished': '⏰ Фокус-сессия завершена ({minutes} мин)!\n📌 {text}',
 }

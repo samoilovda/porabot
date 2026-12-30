@@ -248,7 +248,7 @@ def scan_content_history(path: str) -> list[dict]:
 
 
 def scan_repo(path: str, no_history: bool) -> list[dict]:
-    if not os.path.isdir(os.path.join(path, ".git")):
+    if not os.path.exists(os.path.join(path, ".git")):  # a file, not a directory, in a worktree
         raise SystemExit(f"error: {path!r} is not a git repository (no .git dir)")
     findings = scan_filenames(path, no_history)
     findings += scan_content_current(path) if no_history else scan_content_history(path)

@@ -8,5 +8,9 @@
     "linkedom": "0.18.15",
     "playwright-core": "1.64.1",
     "prettier": "3.6.2"
+  },
+  "version": "1.0.0",
+  "overrides": {
+    "domutils": "^4.1.2"
   }
 }

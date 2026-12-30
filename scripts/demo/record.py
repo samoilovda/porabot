@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[2]), str(Path(__file__).resolve().parent)]
-from fake_telegram import BOT, Telegram
+from fake_telegram import BOT, Telegram  # noqa: E402
 
 frames: list[dict] = []
 

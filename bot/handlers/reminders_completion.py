@@ -142,6 +142,16 @@ async def _refresh_evening_wrapup_message(
             pass
 
 
+def _answered_since_summary(reminder: Any, user_tz: str) -> bool:
+    """The evening summary lists what is due by the end of the day. A "repeat
+    after completion" reminder that now stands on a later day was answered
+    elsewhere meanwhile; its button must not close the next occurrence too."""
+    if not is_completion_based(reminder) or reminder.last_fired_at is not None:
+        return False
+    tz = resolve_timezone(user_tz)
+    return to_utc_aware(reminder.execution_time).astimezone(tz).date() > datetime.now(tz).date()
+
+
 async def _mark_wrapup_task_done(
     reminder_id: int,
     *,
@@ -161,6 +171,8 @@ async def _mark_wrapup_task_done(
         and reminder.completed_for_execution_time is not None
         and reminder.completed_for_execution_time >= reminder.execution_time
     ):
+        return "already_done", reminder
+    if _answered_since_summary(reminder, user_tz):
         return "already_done", reminder
 
     if _is_habit_like(reminder):
@@ -291,7 +303,7 @@ async def callback_wrapup_not_done(
         reminder.is_recurring
         and reminder.completed_for_execution_time is not None
         and reminder.completed_for_execution_time >= reminder.execution_time
-    ):
+    ) or _answered_since_summary(reminder, user.timezone):
         await _refresh_evening_wrapup_message(
             callback, reminder_dao=reminder_dao, user=user, l10n=l10n, resolved_task_id=reminder_id
         )

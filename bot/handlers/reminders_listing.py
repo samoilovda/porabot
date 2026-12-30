@@ -28,6 +28,7 @@ from bot.handlers.reminders_shared import (
     _COMPLETED_HISTORY_LIMIT,
     _NAG_LIMIT_MAX,
     _NAG_LIMIT_MIN,
+    _edit_message_text_or_caption,
     _format_remind_before_label,
     _message_task_key,
     _parse_id_suffix,
@@ -121,8 +122,8 @@ async def callback_delete_task(
     if not await reminders_shared._soft_delete_reminder(reminder, reminder_dao, scheduler_service):
         return await callback.answer(l10n.get("schedule_error", "❌ Failed to schedule. Please try again."), show_alert=True)
     await callback.answer(l10n["task_deleted"])
-    await callback.message.edit_text(
-        l10n["task_deleted"], reply_markup=get_undo_delete_keyboard(task_id, l10n)
+    await _edit_message_text_or_caption(
+        callback.message, l10n["task_deleted"], reply_markup=get_undo_delete_keyboard(task_id, l10n)
     )
     task = asyncio.create_task(_remove_keyboard_after_delay(callback.message, reminders_shared._UNDO_DELETE_WINDOW))
     active_auto_delete_tasks[_message_task_key(callback.message)] = task
@@ -188,7 +189,8 @@ async def callback_undo_delete(
         text=escape_markdown_v2(reminder.reminder_text),
         time=escape_markdown_v2(date_str),
     )
-    await callback.message.edit_text(
+    await _edit_message_text_or_caption(
+        callback.message,
         safe_preview,
         reply_markup=get_edit_keyboard(
             reminder.id,

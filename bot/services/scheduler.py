@@ -1602,7 +1602,15 @@ class SchedulerService:
                 return
             is_habit_for_quiet = is_habit_like(reminder) or bool(reminder.is_fluid_habit)
             if self._is_quiet_hours_now(user, now_utc, is_habit=is_habit_for_quiet):
+                resume_utc = self._next_quiet_end_utc(user, now_utc, is_habit=is_habit_for_quiet)
+                if resume_utc < to_utc_aware(reminder.execution_time):
+                    # A late notice still helps; the text names the due time.
+                    self.scheduler.add_job(
+                        execute_pre_reminder_job, "date", run_date=resume_utc, args=[reminder_id],
+                        id=f"pre_{reminder_id}", replace_existing=True,
+                    )
                 return
+            minutes = max(1, min(minutes, round(time_left.total_seconds() / 60)))
 
             l10n = get_l10n(user.language)
             when_str = format_time(reminder.execution_time, user.timezone, user.show_utc_offset, "%H:%M")

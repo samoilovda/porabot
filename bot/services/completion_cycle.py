@@ -18,7 +18,7 @@ from typing import Any, Optional
 
 from bot.database.models import is_completion_based, is_habit_like
 from bot.services.scheduler import drop_focus_timer, sync_pre_reminder
-from bot.utils.time_ext import next_occurrence_after_completion_utc, to_utc_aware
+from bot.utils.time_ext import next_occurrence_after_completion_utc, resolve_timezone, to_utc_aware, to_utc_naive
 
 __all__ = [
     "apply_cycle_jobs", "close_cycle", "current_cycle_ts", "cycle_was_done", "is_completion_based",
@@ -60,6 +60,13 @@ def with_count(rrule_string: str, count: int) -> str:
     return _COUNT_RE.sub(f"COUNT={count}", rrule_string)
 
 
+def _same_clock(clock_of: datetime, day_of: datetime, user_tz: str) -> datetime:
+    """*day_of*'s local date at *clock_of*'s local time, as naive UTC."""
+    tz = resolve_timezone(user_tz)
+    day, clock = (to_utc_aware(moment).astimezone(tz) for moment in (day_of, clock_of))
+    return to_utc_naive(tz.localize(datetime(day.year, day.month, day.day, clock.hour, clock.minute)))
+
+
 async def close_cycle(
     reminder_dao: Any, reminder: Any, user_tz: str, *, done: bool, now_utc_naive: Optional[datetime] = None
 ) -> Optional[datetime]:
@@ -72,6 +79,12 @@ async def close_cycle(
     """
     now = now_utc_naive or _now_naive()
     closed = reminder.execution_time
+    # A reminder of this mode does not move when it fires, and closing a cycle
+    # clears last_fired_at. Fired and yet due in the future means the mode was
+    # switched on after a calendar firing: the answer is for that occurrence,
+    # and the one it stands on now has not been lived through yet.
+    answers_fired = closed > now and reminder.last_fired_at is not None
+    base = _same_clock(closed, reminder.last_fired_at, user_tz) if answers_fired else closed
     before: dict[str, Any] = {name: getattr(reminder, name) for name in _PLAIN_FIELDS}
     for name in _DATETIME_FIELDS:
         value = getattr(reminder, name)
@@ -80,16 +93,16 @@ async def close_cycle(
     rule = reminder.rrule_string
     count = remaining_count(rule)
     next_run = None
-    if count is None or count > 1:
+    if count is None or count > 1 or answers_fired:
         try:
-            next_run = next_occurrence_after_completion_utc(rule, closed, user_tz, now)
+            next_run = next_occurrence_after_completion_utc(rule, base, user_tz, now)
         except (ValueError, TypeError) as e:
             logger.error("Invalid rrule on reminder %s, ending its series: %s", reminder.id, e)
-    if count is not None and count > 1:
+    if count is not None and count > 1 and not answers_fired:  # the switch already took it off
         rule = with_count(rule, count - 1)
 
     if is_habit_like(reminder):
-        reminder.habit_active_due_at = closed
+        reminder.habit_active_due_at = base
     if done:
         reminder.completed_at = now
         reminder.last_completion_note = None

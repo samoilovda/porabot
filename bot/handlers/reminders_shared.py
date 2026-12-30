@@ -786,7 +786,8 @@ async def _save_and_show_edit(
     remind_before_minutes = data.get("remind_before_minutes") if not edit_reminder_id else None
 
     now_utc_naive = datetime.now(timezone.utc).replace(tzinfo=None)
-    if execution_time <= now_utc_naive + timedelta(minutes=1):
+    # A few seconds of slack for the save itself; a whole minute refused "in 1 minute".
+    if execution_time <= now_utc_naive + timedelta(seconds=5):
         await state.set_state(ReminderWizard.choosing_time)
         base_date, day_note = await time_prompt_context(state, user, l10n, text or "")
         past_text = l10n.get("time_in_past", "⏰ This time has already passed. Please choose a future time.")

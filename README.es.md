@@ -2,7 +2,9 @@
 
 Un bot personal de Telegram para programar recordatorios y realizar seguimiento de hábitos. La característica principal: crea una tarea con una sola frase en **ruso, inglés, español o portugués** — sin asistente, sin menú; el bot interpreta cuándo.
 
-> **TODO (propietario):** añadir GIF de creación de tarea con frase, completar un hábito e informe semanal.
+<img src="docs/demo.gif" width="440" alt="Un chat con el bot: tareas creadas con una sola frase en inglés y ruso; después llega un recordatorio y se marca como hecho">
+
+*Las respuestas son del propio bot, grabadas por [`scripts/demo`](scripts/demo) con un sustituto del servidor de Telegram; la ventana del chat está dibujada para el README y la espera está recortada.*
 
 También disponible en: [English](README.md) · [Русский](README.ru.md)
 
@@ -166,3 +168,7 @@ pip install -r requirements.lock
 ## Origen
 
 Desarrollado con asistencia de IA — el propietario (psicólogo clínico) actúa como operador y diseñador de producto; el código se escribe en pareja con agentes de IA bajo la dirección del propietario.
+
+## Licencia
+
+[MIT](LICENSE)

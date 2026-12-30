@@ -2,7 +2,9 @@
 
 A personal Telegram bot for scheduling reminders and tracking habits. The defining feature: create a task in one natural-language phrase in **Russian, English, Spanish, or Portuguese** — no wizard, no menu, just send the text and the bot works out when you mean.
 
-> **TODO (owner):** add GIF of one-phrase task creation, habit completion, and weekly report here.
+<img src="docs/demo.gif" width="440" alt="A chat with the bot: tasks created from single phrases in English and Russian, then a reminder arrives and is marked done">
+
+*The replies are the bot's own, recorded by [`scripts/demo`](scripts/demo) with a stand-in for the Telegram server; the chat window is drawn for the README, and the waiting is cut out.*
 
 Also available in: [Русский](README.ru.md) · [Español](README.es.md)
 
@@ -151,6 +153,14 @@ pip install "setuptools<81" wheel
 pip install -r requirements.lock
 ```
 
+If `docopt` still fails to build with `AttributeError: install_layout`, you are on the system Python of Debian/Ubuntu, which patches `distutils`. Use a compatible fork instead (Docker is not affected):
+
+```bash
+pip install "setuptools<81" wheel docopt-ng
+grep -v '^docopt==' requirements.lock > /tmp/porabot-lock.txt
+pip install --no-deps -r /tmp/porabot-lock.txt
+```
+
 ### Environment variables
 
 | Variable | Required | Description |
@@ -175,3 +185,7 @@ pip install -r requirements.lock
 ## Origin
 
 Built with AI-assisted development — the owner (a clinical psychologist) acts as operator and product designer; code is written in pair with AI agents under the owner's direction.
+
+## License
+
+[MIT](LICENSE)
